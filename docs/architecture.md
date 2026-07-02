@@ -80,7 +80,62 @@ Three pieces are intentionally **independent of the cluster** and survive
 
 The **cluster** is ephemeral — destroy and rebuild it freely. Because the apps'
 desired state is in Git (Gitea or GitHub) and images are cached in the registry,
-a rebuilt cluster reconverges to exactly the same state.
+a rebuilt cluster reconverges to exactly the same state. In `ipvlan` mode (below)
+the `<cluster>-lan` Docker network and the `k3dshim0` host shim also survive
+`task down` (recreated idempotently on `task up`) — but the shim is **not**
+reboot-persistent.
+
+---
+
+## Network modes: ipvlan (default) vs bridge
+
+`LAB_NET_MODE` (in `lab.env`) decides where the k3d nodes sit on the network. It's
+a cluster-create-time choice, so changing it needs `task reset`.
+
+### `ipvlan` — nodes directly on your LAN (default)
+
+`create-cluster.sh` builds the cluster so the nodes are **first-class hosts on
+your physical LAN**, letting an external load balancer (e.g. an F5 BIG-IP on the
+same subnet) reach their NodePorts at **L2 with no host route, NAT, or
+port-forward**. This is what makes the lab a real backend for the `cis` exposure
+layer — CIS discovers the nodes and publishes their LAN IPs as pool members,
+reachable directly from the BIG-IP self-IP.
+
+How it's assembled:
+
+1. A **Docker ipvlan-L2 network** on the parent NIC (`LAB_NET_PARENT`, else the
+   one holding `LAB_HOST_IP`), with IPAM confined to a range derived from
+   `LAB_NET_NODE_IPS` so the nodes get exactly the addresses you listed.
+2. A **preflight** (`scripts/ipvlan-preflight.py`) validates `LAB_NET_*` first —
+   count vs `LAB_AGENTS`, subnet membership, contiguity, aligned start, and
+   collisions with the gateway/shim/host — and refuses to build on bad input.
+3. A **host shim** (`k3dshim0` at `LAB_NET_SHIM_IP`). ipvlan isolates a parent NIC
+   from its own children, so without the shim the host — and the host-side
+   registry/Gitea the nodes depend on — couldn't reach the nodes. The shim
+   restores that path.
+4. k3d runs with **`--no-lb`** (Docker can't host-publish ports on an L2 network),
+   and the kubeconfig is rewritten to the **server node's LAN IP** (reached via
+   the shim; the k3s cert SANs include the node IP so TLS validates).
+5. After the cluster is up, the live node InternalIPs are **verified** against
+   `LAB_NET_NODE_IPS`.
+
+Because there's no host port-publish, apps and the Argo UI answer on the **node
+LAN IPs**, not `LAB_HOST_IP` — `task health`/`test`/`argocd:ui` resolve this for
+you. ipvlan (not macvlan) is used so **no promiscuous mode / MAC-spoofing** is
+needed on the hypervisor vSwitch.
+
+### `bridge` — self-contained, zero LAN config
+
+The nodes live on a private Docker bridge (e.g. `172.18.x`); no LAN addresses are
+consumed and no `LAB_NET_*` values are needed. External reach is via
+`LAB_HOST_IP:<NodePort>` (the [NodePort ranges](#nodeport-ranges) are published at
+create) or a static route to the bridge — `create-cluster.sh` also adds a
+`DOCKER-USER` FORWARD rule so an external device can route to the node IPs. Use
+bridge when you don't need L2 LAN reachability or lack a free LAN IP block.
+
+Host-side services (registry, Gitea) are reached from the nodes via
+`host.k3d.internal` in bridge mode and via the shim IP in ipvlan mode; `task
+config` prints whichever applies.
 
 ---
 
@@ -91,9 +146,10 @@ re-run (it converges rather than failing):
 
 1. **`ca:init`** — create the local root CA if absent.
 2. **`cluster`** — create the k3d cluster: 1 server + N agents, **no** Klipper
-   ServiceLB, **no** Traefik, **no** default CNI (flannel disabled). Publishes
-   the NodePort ranges (see [below](#nodeport-ranges)). Skips creation if the
-   cluster already exists.
+   ServiceLB, **no** Traefik, **no** default CNI (flannel disabled). Places the
+   nodes per [`LAB_NET_MODE`](#network-modes-ipvlan-default-vs-bridge) — on your
+   LAN (ipvlan, default) or a private Docker bridge (which publishes the
+   [NodePort ranges](#nodeport-ranges)). Skips creation if the cluster exists.
 3. **`cni:install`** — install Cilium (default) or Calico via Helm.
 4. **`pre-deploy`** — install cert-manager, import the local CA as a TLS secret,
    and apply a `ClusterIssuer` (`local-ca`) that signs lab certificates.
@@ -206,7 +262,9 @@ accepts the `LAB_HOST_IP:3000` form of the URL.
 Every app deploys a Kubernetes **Service** — the stable VIP + EndpointSlices
 that any ingress/LB targets. The Service is either:
 
-- **NodePort** — reachable on `LAB_HOST_IP:<port>` from outside the cluster, or
+- **NodePort** — reachable from outside the cluster on the **node LAN IPs**
+  (ipvlan, default) or `LAB_HOST_IP` (bridge); see
+  [Network modes](#network-modes-ipvlan-default-vs-bridge), or
 - **ClusterIP** — only reachable inside the cluster (use this when the app will
   sit behind an ingress, or for port-forward-only access).
 
@@ -235,6 +293,12 @@ switch selects which flavour of routing object it renders:
 > by Argo, but they only carry traffic once a matching controller exists. (For
 > `cis`/`gateway`, the controller's CRDs must be present or Argo reports
 > `no matches for kind …`.)
+
+For **`cis`** specifically, the default
+[`ipvlan` network mode](#network-modes-ipvlan-default-vs-bridge) is what makes the
+integration work end-to-end: it puts the nodes on your LAN, so BIG-IP CIS
+discovers them and reaches their NodePorts at L2 as pool members — no route, NAT,
+or `LAB_HOST_IP` hop.
 
 Per-controller settings (ingress class, BIG-IP virtual-server address / IPAM
 label, GatewayClass, hostnames) live in `argocd/exposure/values.yaml`.
@@ -284,6 +348,11 @@ cluster rebuild**. The defaults cover app HTTP (`30080-30083`), Argo CD
 *assignments* live in Git (`argocd/lab-apps/values.yaml`), so changing an app's
 port is a GitOps edit, not a `task reset`. Only changing the ranges themselves
 (or `ARGOCD_HTTP_PORT`) requires a rebuild.
+
+> **This applies to `bridge` mode only.** In the default `ipvlan` mode the nodes
+> are on your LAN and k3d runs with `--no-lb`, so nothing is host-published —
+> NodePorts are reached directly on the node LAN IPs and `NODEPORT_RANGES` is
+> unused. See [Network modes](#network-modes-ipvlan-default-vs-bridge).
 
 ---
 

@@ -11,14 +11,18 @@ Day-2 runbook. For the design behind these commands see
 
 ```bash
 # 1. Install prerequisites (once, needs sudo). Log out/in afterwards for the docker group.
-task install            # or: sudo bash scripts/install-prereqs.sh
+#    Run the script directly the FIRST time — Task itself is installed by it, so
+#    `task install` only works on later runs. Debian/Ubuntu or RHEL family.
+sudo bash scripts/install-prereqs.sh
 
 # 2. Configure
-cp lab.env.example lab.env          # set LAB_HOST_IP at minimum
+cp lab.env.example lab.env          # set LAB_HOST_IP; the default ipvlan mode also
+                                    # needs the LAB_NET_* LAN details (or LAB_NET_MODE=bridge)
 cp lab.secrets.example lab.secrets  # optional credentials
 
-# 3. Verify tooling
+# 3. Verify tooling + see the resolved config
 task check
+task config             # lab config + where Argo will pull GitOps from
 
 # 4. Start the host-side registry (once — it survives cluster rebuilds)
 task registry:setup
@@ -195,10 +199,11 @@ Per-controller settings are in `argocd/exposure/values.yaml`. Set
 ## Argo CD access
 
 ```bash
-task argocd:ui          # print the UI URL (http://LAB_HOST_IP:30090)
+task argocd:ui          # print the UI URL (node LAN IP in ipvlan mode; LAB_HOST_IP in bridge)
 task argocd:password    # print the initial admin password
 task argocd:apps        # list Applications + sync/health
 task argocd:sync        # force a hard refresh/sync of all Applications
+task config             # lab config + resolved vs live GitOps source (flags drift)
 ```
 
 Set a fixed admin password by putting `ARGOCD_ADMIN_PASSWORD` in `lab.secrets`
@@ -215,6 +220,37 @@ CNI=calico       # or cilium
 ```bash
 task reset       # CNI is installed at cluster-create time, so this needs a rebuild
 ```
+
+---
+
+## Switching network mode (ipvlan ⇄ bridge)
+
+Where the nodes live is a cluster-create-time choice, so it's a `task reset`-class
+change (like CNI). See
+[architecture.md](architecture.md#network-modes-ipvlan-default-vs-bridge) for the
+full picture.
+
+```bash
+# lab.env — default: nodes on your LAN for an external LB (e.g. F5 BIG-IP)
+LAB_NET_MODE=ipvlan
+LAB_NET_SUBNET=172.16.20.0/24
+LAB_NET_GATEWAY=172.16.20.1                                  # your real router
+LAB_NET_NODE_IPS="172.16.20.192 172.16.20.193 172.16.20.194" # 1 server + LAB_AGENTS, contiguous, aligned
+LAB_NET_SHIM_IP=172.16.20.250
+
+# …or the zero-config path (no LAN details needed):
+# LAB_NET_MODE=bridge
+```
+```bash
+task reset
+kubectl get nodes -o wide     # ipvlan: INTERNAL-IP == your LAB_NET_NODE_IPS
+```
+
+A preflight validates the `LAB_NET_*` values and refuses to build on bad input
+(wrong count, out-of-subnet, non-contiguous, unaligned start, collisions). To
+revert, set `LAB_NET_MODE=bridge` and `task reset`; the leftover ipvlan network
+and `k3dshim0` shim are harmless (removable per
+[troubleshooting.md](troubleshooting.md#ipvlan-mode--nodes-on-the-lan-for-an-external-load-balancer)).
 
 ---
 
