@@ -43,8 +43,8 @@ if [ -z "${LAB_IFACE}" ]; then
 fi
 info "Host interface: ${LAB_IFACE}"
 
-# ── Network mode: bridge (default) vs ipvlan (nodes on the LAN) ───────────────
-LAB_NET_MODE="${LAB_NET_MODE:-bridge}"
+# ── Network mode: ipvlan (default, nodes on the LAN) vs bridge ────────────────
+LAB_NET_MODE="${LAB_NET_MODE:-ipvlan}"
 NODEPORT_ARGS=()
 
 if [ "${LAB_NET_MODE}" = "bridge" ]; then
@@ -73,10 +73,25 @@ if [ "${LAB_NET_MODE}" = "bridge" ]; then
     exit 1
   fi
 elif [ "${LAB_NET_MODE}" = "ipvlan" ]; then
-  : "${LAB_NET_RANGE:?set LAB_NET_RANGE in lab.env for ipvlan mode}"
-  info "Network mode: ipvlan — nodes get LAN IPs from ${LAB_NET_RANGE} (no host port-publish)"
+  # Guardrails: validate the LAN settings and derive the Docker IP-range that
+  # confines k3d's nodes to exactly the addresses listed in LAB_NET_NODE_IPS.
+  : "${LAB_NET_SUBNET:?set LAB_NET_SUBNET in lab.env for ipvlan mode (or LAB_NET_MODE=bridge)}"
+  : "${LAB_NET_GATEWAY:?set LAB_NET_GATEWAY in lab.env for ipvlan mode}"
+  : "${LAB_NET_SHIM_IP:?set LAB_NET_SHIM_IP in lab.env for ipvlan mode}"
+  : "${LAB_NET_NODE_IPS:?set LAB_NET_NODE_IPS in lab.env (one LAN IP per node: 1 server + LAB_AGENTS agents)}"
+  EXPECTED_NODES=$(( 1 + ${LAB_AGENTS:-2} ))
+  # shellcheck disable=SC2086  # LAB_NET_NODE_IPS is an intentional word list
+  if ! LAB_NET_IPRANGE="$(python3 "${SCRIPT_DIR}/ipvlan-preflight.py" \
+        "${LAB_NET_SUBNET}" "${LAB_NET_GATEWAY}" "${LAB_NET_SHIM_IP}" "${LAB_HOST_IP}" \
+        "${EXPECTED_NODES}" ${LAB_NET_NODE_IPS})"; then
+    err "ipvlan preflight failed:"
+    printf '%s\n' "${LAB_NET_IPRANGE}" | sed 's/^/    /' >&2
+    err "Fix lab.env, or set LAB_NET_MODE=bridge for a self-contained cluster."
+    exit 1
+  fi
+  info "Network mode: ipvlan — nodes ${LAB_NET_NODE_IPS// /, } (Docker range ${LAB_NET_IPRANGE})"
 else
-  err "Invalid LAB_NET_MODE '${LAB_NET_MODE}'. Valid: bridge | ipvlan"
+  err "Invalid LAB_NET_MODE '${LAB_NET_MODE}'. Valid: ipvlan | bridge"
   exit 1
 fi
 
@@ -108,9 +123,6 @@ LAB_NET_NAME="${CLUSTER_NAME}-lan"
 SHIM_IF="k3dshim0"
 if [ "${LAB_NET_MODE}" = "ipvlan" ]; then
   PARENT="${LAB_NET_PARENT:-${LAB_IFACE}}"
-  : "${LAB_NET_SUBNET:?set LAB_NET_SUBNET in lab.env}"
-  : "${LAB_NET_GATEWAY:?set LAB_NET_GATEWAY in lab.env}"
-  : "${LAB_NET_SHIM_IP:?set LAB_NET_SHIM_IP in lab.env}"
 
   if ! docker network inspect "${LAB_NET_NAME}" >/dev/null 2>&1; then
     info "Creating ipvlan L2 network '${LAB_NET_NAME}' on parent ${PARENT}..."
@@ -118,7 +130,7 @@ if [ "${LAB_NET_MODE}" = "ipvlan" ]; then
       -o ipvlan_mode=l2 -o parent="${PARENT}" \
       --subnet "${LAB_NET_SUBNET}" \
       --gateway "${LAB_NET_GATEWAY}" \
-      --ip-range "${LAB_NET_RANGE}" \
+      --ip-range "${LAB_NET_IPRANGE}" \
       "${LAB_NET_NAME}"
     ok "ipvlan network created"
   else
@@ -136,7 +148,7 @@ if [ "${LAB_NET_MODE}" = "ipvlan" ]; then
   else
     ok "Host shim ${SHIM_IF} already present"
   fi
-  sudo ip route replace "${LAB_NET_RANGE}" dev "${SHIM_IF}"
+  sudo ip route replace "${LAB_NET_IPRANGE}" dev "${SHIM_IF}"
 fi
 
 # ── Create cluster ────────────────────────────────────────────────────────────
@@ -182,6 +194,22 @@ if [ "${LAB_NET_MODE}" = "ipvlan" ]; then
       --server="https://${SERVER_IP}:6443" >/dev/null
   else
     warn "Could not read server LAN IP — kubectl may not reach the API."
+  fi
+
+  # Verify the nodes actually landed on the requested LAN IPs (the set BIG-IP/CIS
+  # will use). k3d has no per-node IP flag, so we confine IPAM to the derived
+  # range and confirm the result here rather than assume it.
+  want="$(printf '%s\n' ${LAB_NET_NODE_IPS} | sort)"
+  got="$(kubectl get nodes \
+      -o jsonpath='{range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}' \
+      2>/dev/null | sort)"
+  if [ "${want}" = "${got}" ]; then
+    ok "Node IPs match LAB_NET_NODE_IPS: ${LAB_NET_NODE_IPS// /, }"
+  else
+    warn "Node IPs differ from LAB_NET_NODE_IPS:"
+    warn "  requested: $(echo ${want})"
+    warn "  actual:    $(echo ${got})"
+    warn "Point BIG-IP/CIS at the ACTUAL IPs above, or 'task reset' after adjusting lab.env."
   fi
 fi
 

@@ -257,23 +257,44 @@ k3d mirrors `host.k3d.internal:5000`, so cached images are used automatically.
 
 ## ipvlan mode — nodes on the LAN for an external load balancer
 
-Set `LAB_NET_MODE=ipvlan` in `lab.env` to put the k3d nodes **directly on your
-LAN** (from `LAB_NET_RANGE`) instead of a private Docker bridge, so an external
-device (e.g. F5 BIG-IP) reaches node NodePorts at L2 with no host route. Applying
-it requires a rebuild:
+`LAB_NET_MODE=ipvlan` is the **default**: it puts the k3d nodes **directly on your
+LAN** at the addresses you list in `LAB_NET_NODE_IPS`, so an external device (e.g.
+F5 BIG-IP) reaches node NodePorts at L2 with no host route. Set the LAN details in
+`lab.env`, then build:
 
 ```bash
 task down        # or task reset
 task up
-kubectl get nodes -o wide     # INTERNAL-IP should now be on LAB_NET_SUBNET
+kubectl get nodes -o wide     # INTERNAL-IP should equal your LAB_NET_NODE_IPS
 ```
 
+`lab.env` keys:
+
+```ini
+LAB_NET_MODE=ipvlan
+LAB_NET_SUBNET=172.16.20.0/24
+LAB_NET_GATEWAY=172.16.20.1                                  # your real router
+LAB_NET_NODE_IPS="172.16.20.192 172.16.20.193 172.16.20.194" # 1 server + LAB_AGENTS
+LAB_NET_SHIM_IP=172.16.20.250
+```
+
+**Guardrails.** A preflight (`scripts/ipvlan-preflight.py`) validates these before
+building and refuses on: wrong count vs `LAB_AGENTS`, addresses outside the subnet,
+collisions with the gateway/shim/`LAB_HOST_IP`, non-contiguous IPs, or a start that
+isn't on an aligned boundary (it prints the nearest valid start). After the cluster
+comes up, `create-cluster.sh` verifies the live node IPs equal `LAB_NET_NODE_IPS`
+and warns if they differ.
+
+**Prefer the zero-config path?** Set `LAB_NET_MODE=bridge` — nodes live on a private
+Docker bridge and the `LAB_NET_*` values are ignored (external reachability then via
+`LAB_HOST_IP` NodePorts or a static route).
+
 **How it works.** `create-cluster.sh` pre-creates an ipvlan-L2 Docker network on
-the NIC that holds `LAB_HOST_IP` (override with `LAB_NET_PARENT`), runs k3d with
-`--network … --no-lb`, and adds a **host shim** interface (`k3dshim0`,
-`LAB_NET_SHIM_IP`) so the host and node→host services (registry, Gitea) can reach
-the otherwise-isolated nodes. `task config` shows the resolved Gitea/registry
-address (the shim IP under ipvlan).
+the NIC that holds `LAB_HOST_IP` (override with `LAB_NET_PARENT`), confines its IPAM
+to a range derived from `LAB_NET_NODE_IPS`, runs k3d with `--network … --no-lb`, and
+adds a **host shim** (`k3dshim0`, `LAB_NET_SHIM_IP`) so the host and node→host
+services (registry, Gitea) can reach the otherwise-isolated nodes. `task config`
+shows the resolved Gitea/registry address (the shim IP under ipvlan).
 
 **ipvlan (not macvlan)** so it needs **no promiscuous mode / MAC-spoofing** on the
 hypervisor. On Proxmox/KVM, still make sure the VM NIC's firewall **IP/MAC filter

@@ -182,6 +182,14 @@ settings, the *resolved* GitOps source Argo CD will use (an empty
 *live* root Application it's actually reconciling — with a warning if the live
 source has drifted from `lab.env`.
 
+**Network mode.** By default (`LAB_NET_MODE=ipvlan`) the k3d nodes sit **directly
+on your LAN** at the addresses in `LAB_NET_NODE_IPS`, so an external load balancer
+(e.g. F5 BIG-IP) reaches their NodePorts at L2 with no host route — set
+`LAB_NET_SUBNET`/`GATEWAY`/`NODE_IPS`/`SHIM_IP` to match your LAN (a preflight
+validates them). Don't need that, or don't have a free LAN IP block? Set
+`LAB_NET_MODE=bridge` for a self-contained cluster with zero network config. See
+[docs/troubleshooting.md](docs/troubleshooting.md#ipvlan-mode--nodes-on-the-lan-for-an-external-load-balancer).
+
 ---
 
 ## Documentation
