@@ -83,7 +83,7 @@ kubectl rollout status deploy/argocd-repo-server -n "${ARGOCD_NAMESPACE}" --time
 
 ok "Argo CD installed"
 echo ""
-echo "  UI:        http://${LAB_HOST_IP}:${ARGOCD_HTTP_PORT}"
+echo "  UI:        http://$(app_access_host):${ARGOCD_HTTP_PORT}"
 echo "  Username:  admin"
 if [ "${CUSTOM_ADMIN_PW}" = true ]; then
   echo "  Password:  (from ARGOCD_ADMIN_PASSWORD in lab.secrets)"
