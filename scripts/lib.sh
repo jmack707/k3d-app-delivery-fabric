@@ -168,8 +168,8 @@ load_lab_env() {
   # 'task health'/'test' read the live cluster, so no app lists are needed here.
   export LAB_PROFILE="${LAB_PROFILE:-mixed}"
 
-  # Network mode: bridge (default) or ipvlan (nodes directly on the LAN).
-  export LAB_NET_MODE="${LAB_NET_MODE:-bridge}"
+  # Network mode: ipvlan (default — nodes directly on the LAN) or bridge.
+  export LAB_NET_MODE="${LAB_NET_MODE:-ipvlan}"
 
   validate_lab_host_ip
 }
