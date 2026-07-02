@@ -118,6 +118,20 @@ mirrors:
       - "http://${HOST_INTERNAL}:${REGISTRY_PORT}"
 REGEOF
 
+# Optional Docker Hub auth (DOCKERHUB_USER/PASS in lab.secrets). Authenticated
+# pulls get a much higher rate limit than the anonymous 100/6h, which is what
+# stalls large first-time image pulls (e.g. crAPI's) on a fresh host.
+if [ -n "${DOCKERHUB_USER:-}" ] && [ -n "${DOCKERHUB_PASS:-}" ]; then
+  cat >> "${REGISTRY_CONFIG_FILE}" <<DHEOF
+configs:
+  "registry-1.docker.io":
+    auth:
+      username: ${DOCKERHUB_USER}
+      password: ${DOCKERHUB_PASS}
+DHEOF
+  ok "Docker Hub auth configured for node image pulls (DOCKERHUB_* from lab.secrets)"
+fi
+
 # ── ipvlan network + host shim (ipvlan mode only) ─────────────────────────────
 LAB_NET_NAME="${CLUSTER_NAME}-lan"
 SHIM_IF="k3dshim0"

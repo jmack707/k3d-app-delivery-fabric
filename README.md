@@ -26,6 +26,22 @@ reconciles it. You change YAML and push — you don't `kubectl apply` apps by ha
 - One-switch **exposure profiles** (NodePort/ClusterIP × HTTP/HTTPS) and an
   optional **routing layer** that emits `Ingress` / F5 `VirtualServer` /
   Gateway API `HTTPRoute` manifests for an externally-managed controller.
+- Two **network modes**: `ipvlan` (default) puts the nodes on your LAN for an
+  external load balancer (e.g. F5 BIG-IP) to reach at L2; `bridge` is a
+  self-contained fallback.
+
+### Capabilities at a glance
+
+| Dimension | Options | Set with |
+|---|---|---|
+| OS | Debian/Ubuntu · RHEL family (Rocky/AlmaLinux/RHEL/Fedora) | — (auto-detected) |
+| CNI | Cilium (default) · Calico | `CNI` |
+| Network mode | ipvlan (nodes on LAN, default) · bridge | `LAB_NET_MODE` |
+| GitOps source | self-hosted Gitea (default) · GitHub / any `origin` | `ARGOCD_REPO_URL` |
+| Exposure profile | mixed · nodeport-http/https · clusterip-http/https | `LAB_PROFILE` |
+| Routing layer | none · nginx · cis (F5) · gateway | `INGRESS_KIND` |
+| Apps | crAPI · Juice Shop · DVGA · VAmPI | `argocd/lab-apps/values.yaml` |
+| Air-gap | local registry + Gitea, no internet needed after cache | `task registry:cache` |
 
 ---
 

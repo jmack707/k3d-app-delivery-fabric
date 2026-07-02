@@ -39,8 +39,40 @@ task health
 task test
 ```
 
-`LAB_HOST_IP` is the one value you must set — your VM's primary IP
-(`ip route get 1.1.1.1 | grep -oP 'src \K[\d.]+'`).
+`LAB_HOST_IP` (your VM's primary IP,
+`ip route get 1.1.1.1 | grep -oP 'src \K[\d.]+'`) is always required. In the
+default `ipvlan` mode you also set the `LAB_NET_*` LAN details; `LAB_NET_MODE=bridge`
+needs nothing else. `task config` echoes the resolved config.
+
+### What to expect on the first run
+
+The first `task up` **pulls ~1–2 GB** of images (Cilium, cert-manager, Argo CD,
+and the apps) — budget several minutes on a fresh host. **crAPI is the slow one**:
+7 containers with init-container ordering (DB → identity → the rest), so it's
+`Progressing` for 2–4 minutes after the others are `Healthy`. Watch it:
+
+```bash
+kubectl -n crapi get pods -w        # containers go 1/1 in a staggered wave
+```
+
+To make first runs fast/offline, run `task registry:cache` beforehand and/or set
+`DOCKERHUB_*` in `lab.secrets`. If a pod is stuck with **no progress for minutes**,
+see [wedged image pull](troubleshooting.md#an-app-is-stuck-init--podinitializing-for-many-minutes-wedged-image-pull).
+
+### What success looks like
+
+`task health` ends with every check green, e.g.:
+
+```
+── Apps ─────────────────────────────────────────
+  ✓ crapi: NodePort reachable (http://172.16.20.193:30080)
+  ✓ juiceshop: deployment rollout complete
+  → dvga: ClusterIP — host reachability check skipped
+  ...
+  ✓ All 15 checks passed
+```
+
+and `kubectl -n argocd get applications` shows every app `Synced / Healthy`.
 
 ---
 
@@ -196,6 +228,45 @@ Per-controller settings are in `argocd/exposure/values.yaml`. Set
 
 ---
 
+## Wiring an external BIG-IP (CIS)
+
+The lab is a ready backend for an external **F5 BIG-IP** — the default `ipvlan`
+mode puts the nodes on your LAN so BIG-IP reaches their NodePorts at L2. Operating
+CIS/BIG-IP is a **separate project**; this is the last-mile checklist to point it
+at the lab.
+
+1. **Confirm the node IPs** (these are your pool members):
+   ```bash
+   kubectl get nodes -o wide            # INTERNAL-IP == your LAB_NET_NODE_IPS
+   kubectl get svc -A | awk 'NR==1 || $3=="NodePort"'   # the NodePorts to target
+   ```
+2. **Make the apps you want to front NodePort** so they have a NodePort to target
+   (e.g. `LAB_PROFILE=nodeport-http`, then `task argocd:bootstrap && task argocd:wait`).
+   A ClusterIP app has no NodePort.
+3. **Optionally emit CIS `VirtualServer` manifests** from the lab so CIS has the
+   config CRDs to reconcile:
+   ```bash
+   # lab.env
+   INGRESS_KIND=cis
+   # then: task argocd:bootstrap && task argocd:wait
+   # per-app VS address / IPAM label live in argocd/exposure/values.yaml
+   ```
+4. **On the BIG-IP:** its self-IP is on the same LAN (`LAB_NET_SUBNET`), so pool
+   members `<node-IP>:<NodePort>` are reachable **with no static route** — the
+   whole point of ipvlan. If members show down, verify from BIG-IP:
+   ```
+   ping <node-IP>
+   curl http://<node-IP>:<NodePort>/
+   ```
+   A plain TCP monitor passes once the port is open; an HTTP monitor needs the app
+   to answer on the monitored path.
+
+> Using `bridge` mode instead? Then BIG-IP needs a **static route** to the Docker
+> node subnet via `LAB_HOST_IP`, since the nodes aren't on the LAN. ipvlan removes
+> that step.
+
+---
+
 ## Argo CD access
 
 ```bash
@@ -284,6 +355,27 @@ task gitea:rm           # remove container + volume (irreversible)
 The Gitea repo is created **public**, so Argo needs no credential to read it.
 Admin user is `GITEA_ADMIN_USER` (default `giteaadmin`); set
 `GITEA_ADMIN_PASSWORD` in `lab.secrets`. Web UI: `http://LAB_HOST_IP:3000`.
+
+---
+
+## After a host reboot
+
+The Docker containers (cluster nodes, registry, Gitea) have `--restart always`,
+so they come back on their own. The one thing that does **not** survive a reboot
+in `ipvlan` mode is the **`k3dshim0` host shim** — without it, `kubectl`, the
+registry mirror, and Gitea are unreachable from the host/nodes even though the
+cluster is running.
+
+Simplest recovery (idempotent — recreates the shim, skips the existing cluster):
+
+```bash
+task up
+```
+
+To make the shim **persistent** across reboots instead, install the
+`k3dshim0.service` systemd unit from
+[troubleshooting.md](troubleshooting.md#ipvlan-mode--nodes-on-the-lan-for-an-external-load-balancer).
+`bridge` mode has no shim, so nothing extra is needed there.
 
 ---
 

@@ -55,7 +55,8 @@ running Gitea with the lab repo → git `origin`. See
 | `ARGOCD_REPO_USERNAME` | Git username for a **private** `origin` repo (PAT auth ignores it; default `git`). |
 | `ARGOCD_REPO_PASSWORD` | Git token/password for a **private** `origin` repo (a GitHub PAT with read access). |
 | `GITEA_ADMIN_PASSWORD` | Gitea admin password (used to create the repo and push). |
-| `NGINX_JWT`, `BIGIP_*`, `DOCKERHUB_*` | Placeholders for future modules. |
+| `DOCKERHUB_USER` / `DOCKERHUB_PASS` | Docker Hub login for **node** image pulls — `create-cluster.sh` wires it into containerd auth so pulls beat the anonymous rate limit (use an access token as the password). Needs `task reset` to apply. |
+| `NGINX_JWT`, `BIGIP_*` | Placeholders for future modules. |
 
 > A **public** Gitea repo needs no credential. `ARGOCD_REPO_USERNAME/PASSWORD` are
 > only for a private `origin` (e.g. a private GitHub repo).
@@ -189,6 +190,28 @@ Per-controller settings: `argocd/exposure/values.yaml`.
 Descriptive metadata (display name, ready timeout, extra test paths) is in the
 `APP_META` table in `scripts/lib.sh`. Ports and Service types are **not** there —
 they're read live from the cluster by `health`/`test`.
+
+---
+
+## Pinned versions
+
+The lab pins these so runs are reproducible. To bump one, edit the value in the
+noted script and `task reset` (or re-run the relevant step).
+
+| Component | Version | Pinned in |
+|---|---|---|
+| k3d | `v5.7.4` | `scripts/install-prereqs.sh` |
+| k3s (node image) | `v1.30.4-k3s1` | k3d 5.7.4 default |
+| Cilium | `1.15.4` | `scripts/install-cilium.sh` |
+| Calico | `v3.27.3` | `scripts/install-calico.sh` |
+| cert-manager | `v1.14.7` | `scripts/pre-deploy.sh` |
+| Argo CD (argo-helm chart) | `7.7.5` (Argo CD v2.13.x) | `scripts/install-argocd.sh` (`ARGOCD_CHART_VERSION`) |
+| Helmfile | `0.162.0` | `scripts/install-prereqs.sh` |
+| Gitea | `gitea/gitea:1.22` | `GITEA_IMAGE` in `lab.env` |
+| Registry | `registry:2` | `scripts/registry-setup.sh` |
+
+Docker, kubectl, and Helm are installed at their **latest** by
+`scripts/install-prereqs.sh` (not pinned).
 
 ---
 
