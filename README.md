@@ -51,8 +51,10 @@ makes the cluster match. Full detail in
 
 ## Prerequisites
 
-Ubuntu 22.04 / 24.04. `sudo bash scripts/install-prereqs.sh` (or `task install`)
-installs everything:
+Debian/Ubuntu (apt) or the RHEL family — Rocky, AlmaLinux, RHEL, CentOS Stream,
+Fedora (dnf/yum). `sudo bash scripts/install-prereqs.sh` installs everything.
+`task` itself is one of the things it installs, so run the script directly the
+first time (`task install` only works once `task` is on your PATH):
 
 | Tool | Purpose |
 |---|---|
@@ -72,7 +74,8 @@ exist.
 
 ```bash
 # 1. Install prerequisites (once; log out/in afterwards for the docker group)
-task install
+#    Run the script directly — `task` is installed *by* this step.
+sudo bash scripts/install-prereqs.sh
 
 # 2. Configure — set LAB_HOST_IP (your VM's IP) at minimum
 cp lab.env.example lab.env
@@ -172,6 +175,12 @@ exposed lives entirely in Git** (`argocd/lab-apps/`), and `task health`/`test`
 read the live cluster — so there are no app lists to keep in sync. Credentials go
 in `lab.secrets` (gitignored). Full tables in
 [docs/reference.md](docs/reference.md).
+
+Run **`task config`** to see the whole picture at a glance — your `lab.env`
+settings, the *resolved* GitOps source Argo CD will use (an empty
+`ARGOCD_REPO_URL` falls back to a running Gitea, then the git `origin`), and the
+*live* root Application it's actually reconciling — with a warning if the live
+source has drifted from `lab.env`.
 
 ---
 

@@ -14,7 +14,7 @@ tasks:
       - task --list
 
   install:
-    desc: "Install all prerequisites on Ubuntu 22.04/24.04 (requires sudo)"
+    desc: "Install all prerequisites on Debian/Ubuntu or RHEL-family (requires sudo; run scripts/install-prereqs.sh directly the first time — Task is installed by it)"
     cmds:
       - sudo bash scripts/install-prereqs.sh
 
@@ -22,6 +22,11 @@ tasks:
     desc: "Verify all prerequisite tools and lab.env / lab.secrets exist"
     cmds:
       - bash scripts/check-prereqs.sh
+
+  config:
+    desc: "Show lab config + where Argo CD pulls GitOps from (lab.env vs resolved vs live)"
+    cmds:
+      - bash scripts/config-show.sh
 
   up:
     desc: "Full lab up: cluster → CNI → cert-manager → Argo CD → GitOps apps  (start registry first with: task registry:setup)"

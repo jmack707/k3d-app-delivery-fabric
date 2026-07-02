@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
 # scripts/install-prereqs.sh
-# Install all prerequisites for k3d-app-delivery-fabric on Ubuntu 22.04 / 24.04.
-# Run once with sudo: sudo bash scripts/install-prereqs.sh
+# Install all prerequisites for k3d-app-delivery-fabric.
+# Supports Debian/Ubuntu (apt) and RHEL-family (Rocky, AlmaLinux, RHEL, CentOS
+# Stream, Fedora — dnf/yum). Run once with sudo:
+#   sudo bash scripts/install-prereqs.sh
 #
 # Installs: Docker, kubectl, k3d, Helm, Helmfile, helm-diff, Task
 set -euo pipefail
+
+# Ensure /usr/local/bin is on PATH. We install kubectl, k3d, Helm, Helmfile and
+# Task there, but RHEL-family sudo uses a restrictive secure_path
+# (/sbin:/bin:/usr/sbin:/usr/bin) that omits it — so mid-run version checks and
+# k3d's own installer ("Is /usr/local/bin on your $PATH?") fail. Debian/Ubuntu
+# already include it; prepending is harmless there.
+export PATH="/usr/local/sbin:/usr/local/bin:${PATH}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib.sh"
@@ -21,21 +30,90 @@ fi
 
 header() { echo ""; echo "━━━  $*  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"; }
 
+# ── Distro / package-manager detection ────────────────────────────────────────
+# Pick the package manager from /etc/os-release. Debian/Ubuntu use apt; the
+# RHEL family (Rocky, AlmaLinux, RHEL, CentOS Stream, Fedora) uses dnf (or yum on
+# older releases). PKG_MGR drives which install path the System-packages step
+# takes below.
+PKG_MGR=""
+if command -v apt-get &>/dev/null; then
+  PKG_MGR="apt"
+elif command -v dnf &>/dev/null; then
+  PKG_MGR="dnf"
+elif command -v yum &>/dev/null; then
+  PKG_MGR="yum"
+fi
+
+if [ -z "${PKG_MGR}" ]; then
+  err "No supported package manager found (need apt-get, dnf, or yum)."
+  err "Supported: Debian/Ubuntu and RHEL-family (Rocky, AlmaLinux, RHEL, Fedora)."
+  exit 1
+fi
+
+install_system_packages() {
+  case "${PKG_MGR}" in
+    apt)
+      # apache2-utils → htpasswd; gettext-base → envsubst; bash-completion
+      # provides _get_comp_words_by_ref, which the kubectl completion needs.
+      apt-get update -qq
+      apt-get install -y -qq \
+        curl wget git jq python3 apache2-utils gettext-base openssl \
+        apt-transport-https ca-certificates gnupg lsb-release \
+        bash-completion iptables net-tools
+      ;;
+    dnf|yum)
+      # RHEL-family equivalents: httpd-tools → htpasswd; gettext → envsubst.
+      # bash-completion is NOT installed on a minimal Rocky/RHEL, but the kubectl
+      # completion added to ~/.bashrc calls _get_comp_words_by_ref from it — so
+      # without it every Tab errors. apt-transport-https / lsb-release have no dnf
+      # counterpart and aren't needed (the tool installers fetch from HTTPS URLs).
+      # curl is omitted deliberately: RHEL/Rocky 9 ship curl-minimal, and asking
+      # dnf for 'curl' triggers a package conflict — the base curl is enough.
+      "${PKG_MGR}" install -y -q \
+        wget git jq python3 httpd-tools gettext openssl \
+        ca-certificates gnupg2 bash-completion \
+        iptables net-tools
+      ;;
+  esac
+}
+
 header "System packages"
-apt-get update -qq
-apt-get install -y -qq \
-  curl wget git jq python3 apache2-utils \
-  apt-transport-https ca-certificates gnupg lsb-release \
-  iptables net-tools
+info "Package manager: ${PKG_MGR}"
+install_system_packages
 ok "System packages installed"
 
 # ── Docker ────────────────────────────────────────────────────────────────────
+# Debian/Ubuntu: the get.docker.com convenience script works as-is. RHEL-family:
+# do NOT use get.docker.com — on Rocky/AlmaLinux it selects Docker's
+# download.docker.com/linux/rocky repo, which currently ships no docker-ce
+# package (only ~15 plugin rpms), so the install dies with "Unable to find a
+# match: docker-ce". Docker's CentOS repo is the canonical, fully-populated one
+# and is API-compatible with the whole RHEL 9 family, so we add that instead.
+install_docker_apt() {
+  curl -fsSL https://get.docker.com | sh
+}
+
+install_docker_dnf() {
+  local mgr="${PKG_MGR}"   # dnf or yum
+  "${mgr}" install -y -q dnf-plugins-core 2>/dev/null || "${mgr}" install -y -q yum-utils
+  # config-manager is a plugin on dnf4 (Rocky 9); --add-repo writes the .repo file.
+  if command -v dnf &>/dev/null; then
+    dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+  else
+    yum-config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+  fi
+  "${mgr}" install -y -q \
+    docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+}
+
 header "Docker"
 if command -v docker &>/dev/null; then
   ok "Docker already installed ($(docker --version))"
 else
-  info "Installing Docker CE via official script..."
-  curl -fsSL https://get.docker.com | sh
+  case "${PKG_MGR}" in
+    apt)     info "Installing Docker CE via official script..."; install_docker_apt ;;
+    dnf|yum) info "Installing Docker CE from Docker's CentOS repo (RHEL-compatible)..."; install_docker_dnf ;;
+  esac
   # Add the real user to the docker group so sudo isn't needed for docker commands
   usermod -aG docker "${REAL_USER}"
   # Enable and start the daemon
@@ -97,12 +175,14 @@ fi
 
 # ── helm-diff plugin ──────────────────────────────────────────────────────────
 header "helm-diff plugin"
-# Must be installed as the real user — sudo helm plugin goes into root's directory
-if sudo -u "${REAL_USER}" helm plugin list 2>/dev/null | grep -q diff; then
+# Must be installed as the real user — sudo helm plugin goes into root's directory.
+# Pass PATH through env: `sudo -u` resets it to the restrictive secure_path, which
+# on RHEL omits /usr/local/bin where helm lives (else "helm: command not found").
+if sudo -u "${REAL_USER}" env "PATH=${PATH}" helm plugin list 2>/dev/null | grep -q diff; then
   ok "helm-diff already installed for ${REAL_USER}"
 else
   info "Installing helm-diff for ${REAL_USER}..."
-  sudo -u "${REAL_USER}" helm plugin install https://github.com/databus23/helm-diff
+  sudo -u "${REAL_USER}" env "PATH=${PATH}" helm plugin install https://github.com/databus23/helm-diff
   ok "helm-diff installed for ${REAL_USER}"
 fi
 
