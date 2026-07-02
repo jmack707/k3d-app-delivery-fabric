@@ -3,9 +3,10 @@
 # Render and apply the root "app of apps" Application. Argo CD then takes over
 # and deploys every workload from git (argocd/lab-apps → per-app charts).
 #
-# Resolves the repo URL and target revision in this order:
+# Resolves the repo URL and target revision (via resolve_argocd_source in lib.sh):
 #   1. ARGOCD_REPO_URL / ARGOCD_TARGET_REVISION from lab.env (explicit override)
-#   2. the current git remote 'origin' and checked-out branch
+#   2. a running self-hosted Gitea with the lab repo (auto-detected)
+#   3. the current git remote 'origin' and checked-out branch
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"; lab_bootstrap

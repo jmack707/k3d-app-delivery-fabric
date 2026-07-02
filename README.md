@@ -26,6 +26,22 @@ reconciles it. You change YAML and push — you don't `kubectl apply` apps by ha
 - One-switch **exposure profiles** (NodePort/ClusterIP × HTTP/HTTPS) and an
   optional **routing layer** that emits `Ingress` / F5 `VirtualServer` /
   Gateway API `HTTPRoute` manifests for an externally-managed controller.
+- Two **network modes**: `ipvlan` (default) puts the nodes on your LAN for an
+  external load balancer (e.g. F5 BIG-IP) to reach at L2; `bridge` is a
+  self-contained fallback.
+
+### Capabilities at a glance
+
+| Dimension | Options | Set with |
+|---|---|---|
+| OS | Debian/Ubuntu · RHEL family (Rocky/AlmaLinux/RHEL/Fedora) | — (auto-detected) |
+| CNI | Cilium (default) · Calico | `CNI` |
+| Network mode | ipvlan (nodes on LAN, default) · bridge | `LAB_NET_MODE` |
+| GitOps source | self-hosted Gitea (default) · GitHub / any `origin` | `ARGOCD_REPO_URL` |
+| Exposure profile | mixed · nodeport-http/https · clusterip-http/https | `LAB_PROFILE` |
+| Routing layer | none · nginx · cis (F5) · gateway | `INGRESS_KIND` |
+| Apps | crAPI · Juice Shop · DVGA · VAmPI | `argocd/lab-apps/values.yaml` |
+| Air-gap | local registry + Gitea, no internet needed after cache | `task registry:cache` |
 
 ---
 
@@ -61,9 +77,10 @@ first time (`task install` only works once `task` is on your PATH):
 | Docker CE | Runs k3d nodes, the registry, and Gitea |
 | kubectl | Cluster management |
 | k3d v5.7.4 | Kubernetes-in-Docker |
-| Helm | CNI, cert-manager, Argo CD, app charts |
+| Helm + helm-diff plugin | CNI, cert-manager, Argo CD, app charts |
+| Helmfile | Helm release management (installed & verified by `task check`) |
 | Task | Taskfile automation |
-| jq, python3, apache2-utils, openssl, curl | Script dependencies |
+| jq, python3, `htpasswd` (apache2-utils / httpd-tools), `envsubst` (gettext), openssl, curl | Script dependencies |
 
 Run `task check` any time to verify tooling and that `lab.env` / `lab.secrets`
 exist.
@@ -77,9 +94,12 @@ exist.
 #    Run the script directly — `task` is installed *by* this step.
 sudo bash scripts/install-prereqs.sh
 
-# 2. Configure — set LAB_HOST_IP (your VM's IP) at minimum
+# 2. Configure
 cp lab.env.example lab.env
 cp lab.secrets.example lab.secrets        # optional credentials
+#    Set LAB_HOST_IP (your VM's IP). The default network mode is ipvlan, so also
+#    set the LAB_NET_* LAN details (subnet/gateway/node IPs/shim) — or switch to
+#    LAB_NET_MODE=bridge for a self-contained cluster with no LAN config.
 
 # 3. Start the host registry (survives cluster rebuilds)
 task registry:setup
@@ -107,16 +127,23 @@ task cluster:only
 
 ## App endpoints
 
-Defaults (NodePort on `LAB_HOST_IP`; a ClusterIP app is reachable only via
-port-forward):
+The address a NodePort answers on depends on `LAB_NET_MODE` (a ClusterIP app
+publishes no NodePort — reach it via port-forward):
+
+- **`ipvlan` (default)** — nodes are on your LAN, so NodePorts answer on the
+  **node IPs** (`LAB_NET_NODE_IPS`); any node works. `task argocd:ui`,
+  `task health`, and `task test` print/probe the live node URLs for you.
+- **`bridge`** — NodePorts are published on `LAB_HOST_IP`.
 
 | App | HTTP | HTTPS (when its profile enables TLS) |
 |---|---|---|
-| crAPI | `http://LAB_HOST_IP:30080` | `https://LAB_HOST_IP:30443` |
-| Juice Shop | `http://LAB_HOST_IP:30081` | `https://LAB_HOST_IP:30444` |
-| DVGA | `http://LAB_HOST_IP:30082` | `https://LAB_HOST_IP:30445` |
-| VAmPI | `http://LAB_HOST_IP:30083` | `https://LAB_HOST_IP:30446` |
-| **Argo CD UI** | `http://LAB_HOST_IP:30090` | — (insecure HTTP, lab only) |
+| crAPI | `http://<HOST>:30080` | `https://<HOST>:30443` |
+| Juice Shop | `http://<HOST>:30081` | `https://<HOST>:30444` |
+| DVGA | `http://<HOST>:30082` | `https://<HOST>:30445` |
+| VAmPI | `http://<HOST>:30083` | `https://<HOST>:30446` |
+| **Argo CD UI** | `http://<HOST>:30090` | — (insecure HTTP, lab only) |
+
+`<HOST>` = a node IP from `LAB_NET_NODE_IPS` (ipvlan) or `LAB_HOST_IP` (bridge).
 
 Argo CD login: `admin` / `task argocd:password`. Per-app ports live in
 `argocd/lab-apps/values.yaml` (not `lab.env`) and can change via GitOps as long
@@ -186,7 +213,8 @@ source has drifted from `lab.env`.
 on your LAN** at the addresses in `LAB_NET_NODE_IPS`, so an external load balancer
 (e.g. F5 BIG-IP) reaches their NodePorts at L2 with no host route — set
 `LAB_NET_SUBNET`/`GATEWAY`/`NODE_IPS`/`SHIM_IP` to match your LAN (a preflight
-validates them). Don't need that, or don't have a free LAN IP block? Set
+validates them; `LAB_NET_PARENT` auto-detects the NIC). Don't need that, or
+don't have a free LAN IP block? Set
 `LAB_NET_MODE=bridge` for a self-contained cluster with zero network config. See
 [docs/troubleshooting.md](docs/troubleshooting.md#ipvlan-mode--nodes-on-the-lan-for-an-external-load-balancer).
 

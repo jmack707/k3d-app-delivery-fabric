@@ -242,7 +242,9 @@ skips the app checks).
 **Symptom.** `create-cluster.sh` warns `Registry not running — pods will pull
 images from the public internet`, and first sync is slow.
 
-**Cause.** The host registry isn't running or isn't primed.
+**Cause.** The host registry isn't running or isn't primed. (Only lab images
+tagged with the local registry go through the mirror; upstream images like
+`crapi/*`, `postgres`, `mongo` pull from Docker Hub either way.)
 
 **Fix.**
 
@@ -251,7 +253,55 @@ task registry:setup
 task registry:cache     # pre-pull all lab images into the local registry
 ```
 
-k3d mirrors `host.k3d.internal:5000`, so cached images are used automatically.
+k3d mirrors `host.k3d.internal:5000` (the shim IP in ipvlan mode), so cached
+images are used automatically.
+
+**Avoid Docker Hub rate limits.** Anonymous Docker Hub pulls are capped
+(100 / 6h per IP), which can throttle or stall a fresh cold start. Put a Docker
+Hub login in `lab.secrets` and `task reset` — `create-cluster.sh` wires it into
+the nodes' containerd auth for `registry-1.docker.io`:
+
+```ini
+# lab.secrets
+DOCKERHUB_USER=youruser
+DOCKERHUB_PASS=yourtoken     # a Docker Hub access token
+```
+
+---
+
+## An app is stuck `Init` / `PodInitializing` for many minutes (wedged image pull)
+
+**Symptom.** An app (classically crAPI's `identity`, which everything else waits
+on) sits in `Init:x/y` or `PodInitializing` with **no progress for minutes**,
+while other apps came up fine. `kubectl describe pod` shows a `Pulling` event with
+**no matching `Pulled`**, and no `ImagePullBackOff` error.
+
+**Cause.** A single Docker Hub image pull has **wedged** (a stalled connection to
+a CDN layer that kubelet hasn't timed out on) — distinct from "slow." The host's
+own egress is usually fine; it's the in-cluster pull that stuck. Confirm:
+
+```bash
+POD=$(kubectl -n crapi get pod -l app=crapi-identity -o name | head -1)
+kubectl -n crapi describe $POD | sed -n '/Init Containers:/,$p'   # Pulling but no Pulled
+docker exec k3d-<cluster>-agent-0 df -h / | tail -1               # rule out disk-full
+```
+
+**Fix — pull on the host, import into the nodes** (bypasses the stuck node pull):
+
+```bash
+imgs=$(kubectl -n crapi get pods \
+  -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{end}' \
+  | sort -u | grep '^crapi/')
+for i in $imgs; do docker pull "$i"; done            # host egress is healthy
+k3d image import $imgs -c k3d-app-delivery-fabric    # load host→nodes, no Docker Hub
+kubectl -n crapi delete pod $(kubectl -n crapi get pods --field-selector=status.phase!=Running -o name)
+```
+
+**Prevent it:** run `task registry:cache` before `task up`, and/or set the
+`DOCKERHUB_*` credentials above so pulls are authenticated (fewer rate-limit
+stalls). If node pulls stall *repeatedly* (not a one-off), suspect NIC-offload /
+PMTUD on the ipvlan path — test `docker exec k3d-<cluster>-agent-0 wget -qO /dev/null https://speed.hetzner.de/100MB.bin`;
+if it hangs, `sudo ethtool -K <parent-nic> tso off gso off gro off` on the host.
 
 ---
 

@@ -13,15 +13,21 @@ exposed lives in Git (`argocd/lab-apps/`), not here.
 
 | Variable | Default | Change needs | Notes |
 |---|---|---|---|
-| `LAB_HOST_IP` | — (required) | `task reset` | Your VM's primary IP; external clients reach apps here. |
+| `LAB_HOST_IP` | — (required) | `task reset` | Your VM's primary IP. In `bridge` mode external clients reach apps here; in `ipvlan` mode it's used to auto-detect the parent NIC. |
 | `LAB_DOMAIN` | `lab.local` | re-sync | Base domain for app hostnames / TLS SANs. |
 | `CLUSTER_NAME` | `k3d-app-delivery-fabric` | `task reset` | k3d cluster name. |
 | `CNI` | `cilium` | `task reset` | `cilium` or `calico` (installed post-cluster). |
 | `LAB_AGENTS` | `2` | `task reset` | k3d agent node count (server is always 1). |
+| `LAB_NET_MODE` | `ipvlan` | `task reset` | `ipvlan` (nodes on your LAN, default) or `bridge` (private Docker net, zero LAN config). |
+| `LAB_NET_PARENT` | _(blank → auto)_ | `task reset` | ipvlan parent NIC; blank auto-detects the iface holding `LAB_HOST_IP`. |
+| `LAB_NET_SUBNET` | `172.16.20.0/24` | `task reset` | ipvlan: your LAN subnet (CIDR). |
+| `LAB_NET_GATEWAY` | `172.16.20.1` | `task reset` | ipvlan: your LAN's real router. |
+| `LAB_NET_NODE_IPS` | `"…192 …193 …194"` | `task reset` | ipvlan: exact node LAN IPs — server first; count = `1 + LAB_AGENTS`; contiguous, free, aligned start. Become the CIS/BIG-IP pool members. |
+| `LAB_NET_SHIM_IP` | `172.16.20.250` | `task reset` | ipvlan: free host address for the `k3dshim0` shim so host↔node services work. |
 | `LAB_PROFILE` | `mixed` | re-bootstrap | Exposure scenario; selects `lab-apps/profiles/<name>.yaml`. |
 | `INGRESS_KIND` | `none` | re-bootstrap | Routing layer flavour: `none`/`nginx`/`cis`/`gateway`. |
-| `NODEPORT_RANGES` | `"30080-30099 30440-30459"` | `task reset` | Host NodePort bands published at create. |
-| `ARGOCD_HTTP_PORT` | `30090` | `task reset` | Argo CD UI NodePort; must fall within `NODEPORT_RANGES`. |
+| `NODEPORT_RANGES` | `"30080-30099 30440-30459"` | `task reset` | **bridge only** — host NodePort bands published at create (ipvlan doesn't host-publish). |
+| `ARGOCD_HTTP_PORT` | `30090` | `task reset` | Argo CD UI NodePort. In `bridge` mode must fall within `NODEPORT_RANGES`. |
 | `ARGOCD_REPO_URL` | _(blank → auto)_ | re-bootstrap | Argo's source repo; blank auto-detects (Gitea → origin). |
 | `ARGOCD_TARGET_REVISION` | _(blank → branch)_ | re-bootstrap | Branch/tag/SHA Argo tracks; blank = current branch. |
 | `ARGOCD_WAIT_TIMEOUT` | `900` | n/a | Seconds `task argocd:wait` blocks for Healthy. |
@@ -49,7 +55,8 @@ running Gitea with the lab repo → git `origin`. See
 | `ARGOCD_REPO_USERNAME` | Git username for a **private** `origin` repo (PAT auth ignores it; default `git`). |
 | `ARGOCD_REPO_PASSWORD` | Git token/password for a **private** `origin` repo (a GitHub PAT with read access). |
 | `GITEA_ADMIN_PASSWORD` | Gitea admin password (used to create the repo and push). |
-| `NGINX_JWT`, `BIGIP_*`, `DOCKERHUB_*` | Placeholders for future modules. |
+| `DOCKERHUB_USER` / `DOCKERHUB_PASS` | Docker Hub login for **node** image pulls — `create-cluster.sh` wires it into containerd auth so pulls beat the anonymous rate limit (use an access token as the password). Needs `task reset` to apply. |
+| `NGINX_JWT`, `BIGIP_*` | Placeholders for future modules. |
 
 > A **public** Gitea repo needs no credential. `ARGOCD_REPO_USERNAME/PASSWORD` are
 > only for a private `origin` (e.g. a private GitHub repo).
@@ -74,8 +81,9 @@ Run `task --list` for the live list. Grouped here by area.
 ### Setup
 | Task | Description |
 |---|---|
-| `task install` | Install prerequisites (sudo). |
+| `task install` | Install prerequisites (sudo; Debian/Ubuntu or RHEL family). |
 | `task check` | Verify tools + `lab.env`/`lab.secrets` exist. |
+| `task config` | Show lab config + GitOps source (`lab.env` vs resolved vs live), and flag drift. |
 | `task ca:init` | Create the local root CA. |
 | `task cluster` | Create the k3d cluster (skips if it exists). |
 | `task cni:install` / `cni:status` / `cni:hubble` | Install / status / Hubble UI (Cilium). |
@@ -132,9 +140,11 @@ Run `task --list` for the live list. Grouped here by area.
 | VAmPI HTTPS | `30446` | when TLS enabled. |
 | Argo CD UI | `30090` | HTTP (insecure, lab only). |
 
-All of the above fall inside the default `NODEPORT_RANGES`
-(`30080-30099 30440-30459`). A ClusterIP app publishes **no** NodePort. Per-app
-port assignments are in `argocd/lab-apps/values.yaml`.
+**Where a NodePort answers depends on `LAB_NET_MODE`:** in `ipvlan` (default) on
+the **node LAN IPs** (`LAB_NET_NODE_IPS`); in `bridge` on `LAB_HOST_IP` (only
+then do `NODEPORT_RANGES` apply — the ports must be published at create). A
+ClusterIP app publishes **no** NodePort. Per-app port assignments are in
+`argocd/lab-apps/values.yaml`.
 
 ---
 
@@ -183,6 +193,28 @@ they're read live from the cluster by `health`/`test`.
 
 ---
 
+## Pinned versions
+
+The lab pins these so runs are reproducible. To bump one, edit the value in the
+noted script and `task reset` (or re-run the relevant step).
+
+| Component | Version | Pinned in |
+|---|---|---|
+| k3d | `v5.7.4` | `scripts/install-prereqs.sh` |
+| k3s (node image) | `v1.30.4-k3s1` | k3d 5.7.4 default |
+| Cilium | `1.15.4` | `scripts/install-cilium.sh` |
+| Calico | `v3.27.3` | `scripts/install-calico.sh` |
+| cert-manager | `v1.14.7` | `scripts/pre-deploy.sh` |
+| Argo CD (argo-helm chart) | `7.7.5` (Argo CD v2.13.x) | `scripts/install-argocd.sh` (`ARGOCD_CHART_VERSION`) |
+| Helmfile | `0.162.0` | `scripts/install-prereqs.sh` |
+| Gitea | `gitea/gitea:1.22` | `GITEA_IMAGE` in `lab.env` |
+| Registry | `registry:2` | `scripts/registry-setup.sh` |
+
+Docker, kubectl, and Helm are installed at their **latest** by
+`scripts/install-prereqs.sh` (not pinned).
+
+---
+
 ## Repository layout
 
 ```
@@ -193,10 +225,14 @@ k3d-app-delivery-fabric/
 ├── lab.env.example           host/infra config template
 ├── lab.secrets.example       credentials template (gitignored when copied)
 ├── scripts/                  bootstrap + lifecycle + helpers
-│   ├── lib.sh                shared helpers + APP_META metadata
-│   ├── create-cluster.sh     k3d cluster + NodePort ranges
+│   ├── lib.sh                shared helpers + APP_META + GitOps-source resolver
+│   ├── create-cluster.sh     k3d cluster (ipvlan/bridge, NodePort ranges, shim)
+│   ├── ipvlan-preflight.py   validates LAB_NET_* + derives the Docker IP-range
+│   ├── config-show.sh        `task config` — lab config + GitOps source view
+│   ├── check-prereqs.sh / install-prereqs.sh   (verify / install tooling)
+│   ├── install-cni.sh        Cilium/Calico install
 │   ├── pre-deploy.sh         cert-manager + CA + ClusterIssuer
-│   ├── install-argocd.sh / argocd-bootstrap.sh / argocd-wait.sh
+│   ├── install-argocd.sh / argocd-bootstrap.sh / argocd-wait.sh / argocd-url.sh
 │   ├── health-check.sh / test-endpoints.sh   (read the live cluster)
 │   ├── registry-*.sh / gitea-*.sh            (host-side services)
 │   └── crapi-chart-update.sh
