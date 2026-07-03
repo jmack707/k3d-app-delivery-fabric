@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-# scripts/ipvlan-preflight.py
-# Validate the ipvlan LAN settings from lab.env and derive the Docker --ip-range
-# that confines k3d's nodes to exactly the requested addresses. On success prints
-# the derived CIDR (stdout) and exits 0; on failure prints human-readable errors
-# and exits 1. Called by create-cluster.sh in ipvlan mode.
+# scripts/l2-preflight.py
+# Validate the L2 LAN settings from lab.env and derive the Docker --ip-range that
+# confines k3d's nodes to exactly the requested addresses. On success prints the
+# derived CIDR (stdout) and exits 0; on failure prints human-readable errors and
+# exits 1. Called by create-cluster.sh for both L2 modes (ipvlan and macvlan),
+# which share identical LAN settings and differ only in the Docker driver.
 #
-# Usage: ipvlan-preflight.py SUBNET GATEWAY SHIM_IP HOST_IP EXPECTED_COUNT NODE_IP...
+# Usage: l2-preflight.py SUBNET GATEWAY SHIM_IP HOST_IP EXPECTED_COUNT NODE_IP...
 import sys
 import ipaddress
 
@@ -13,7 +14,7 @@ import ipaddress
 def main():
     a = sys.argv[1:]
     if len(a) < 6:
-        print("internal error: ipvlan-preflight expects >= 6 arguments")
+        print("internal error: l2-preflight expects >= 6 arguments")
         return 1
 
     subnet_s, gw_s, shim_s, host_s, expected_s = a[:5]

@@ -265,6 +265,12 @@ at the lab.
 > node subnet via `LAB_HOST_IP`, since the nodes aren't on the LAN. ipvlan removes
 > that step.
 
+The steps above use **nodeport** pool members (`<node-IP>:<NodePort>`), which the
+`ipvlan`/`macvlan` LAN placement makes reachable at L2. If instead you run CIS in
+**cluster / static-routing mode** (BIG-IP → pod IPs) and see
+`Cilium node podCIDR annotation not found`, see
+[F5 CIS logs "Cilium node podCIDR annotation not found"](troubleshooting.md#f5-cis-logs-cilium-node-podcidr-annotation-not-found).
+
 ---
 
 ## Argo CD access
@@ -294,7 +300,7 @@ task reset       # CNI is installed at cluster-create time, so this needs a rebu
 
 ---
 
-## Switching network mode (ipvlan ⇄ bridge)
+## Switching network mode (ipvlan ⇄ macvlan ⇄ bridge)
 
 Where the nodes live is a cluster-create-time choice, so it's a `task reset`-class
 change (like CNI). See
@@ -309,19 +315,27 @@ LAB_NET_GATEWAY=172.16.20.1                                  # your real router
 LAB_NET_NODE_IPS="172.16.20.192 172.16.20.193 172.16.20.194" # 1 server + LAB_AGENTS, contiguous, aligned
 LAB_NET_SHIM_IP=172.16.20.250
 
+# …or per-node MACs on the same LAN (same LAB_NET_* keys as above):
+# LAB_NET_MODE=macvlan
 # …or the zero-config path (no LAN details needed):
 # LAB_NET_MODE=bridge
 ```
 ```bash
 task reset
-kubectl get nodes -o wide     # ipvlan: INTERNAL-IP == your LAB_NET_NODE_IPS
+kubectl get nodes -o wide     # ipvlan/macvlan: INTERNAL-IP == your LAB_NET_NODE_IPS
 ```
 
 A preflight validates the `LAB_NET_*` values and refuses to build on bad input
 (wrong count, out-of-subnet, non-contiguous, unaligned start, collisions). To
-revert, set `LAB_NET_MODE=bridge` and `task reset`; the leftover ipvlan network
+revert, set `LAB_NET_MODE=bridge` and `task reset`; the leftover L2 network
 and `k3dshim0` shim are harmless (removable per
 [troubleshooting.md](troubleshooting.md#ipvlan-mode--nodes-on-the-lan-for-an-external-load-balancer)).
+
+**ipvlan → macvlan.** Same LAN settings — just change `LAB_NET_MODE=macvlan` and
+`task reset`. The one prerequisite is on the hypervisor: the parent NIC's
+vSwitch/portgroup must allow **promiscuous mode + forged transmits** so the LAN
+sees each node's distinct MAC. Without it the nodes come up but their NodePorts are
+unreachable — see [ipvlan vs macvlan](troubleshooting.md#ipvlan-vs-macvlan).
 
 ---
 

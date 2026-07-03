@@ -26,9 +26,10 @@ reconciles it. You change YAML and push — you don't `kubectl apply` apps by ha
 - One-switch **exposure profiles** (NodePort/ClusterIP × HTTP/HTTPS) and an
   optional **routing layer** that emits `Ingress` / F5 `VirtualServer` /
   Gateway API `HTTPRoute` manifests for an externally-managed controller.
-- Two **network modes**: `ipvlan` (default) puts the nodes on your LAN for an
-  external load balancer (e.g. F5 BIG-IP) to reach at L2; `bridge` is a
-  self-contained fallback.
+- Three **network modes**: `ipvlan` (default) and `macvlan` both put the nodes on
+  your LAN for an external load balancer (e.g. F5 BIG-IP) to reach at L2 — `ipvlan`
+  shares the host MAC, `macvlan` gives each node its own (needs vSwitch promiscuous
+  mode); `bridge` is a self-contained fallback.
 
 ### Capabilities at a glance
 
@@ -36,7 +37,7 @@ reconciles it. You change YAML and push — you don't `kubectl apply` apps by ha
 |---|---|---|
 | OS | Debian/Ubuntu · RHEL family (Rocky/AlmaLinux/RHEL/Fedora) | — (auto-detected) |
 | CNI | Cilium (default) · Calico | `CNI` |
-| Network mode | ipvlan (nodes on LAN, default) · bridge | `LAB_NET_MODE` |
+| Network mode | ipvlan (nodes on LAN, default) · macvlan (nodes on LAN, per-node MAC) · bridge | `LAB_NET_MODE` |
 | GitOps source | self-hosted Gitea (default) · GitHub / any `origin` | `ARGOCD_REPO_URL` |
 | Exposure profile | mixed · nodeport-http/https · clusterip-http/https | `LAB_PROFILE` |
 | Routing layer | none · nginx · cis (F5) · gateway | `INGRESS_KIND` |

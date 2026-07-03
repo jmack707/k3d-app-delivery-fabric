@@ -87,10 +87,16 @@ reboot-persistent.
 
 ---
 
-## Network modes: ipvlan (default) vs bridge
+<a id="network-modes-ipvlan-default-vs-bridge"></a>
+## Network modes: ipvlan (default) / macvlan / bridge
 
 `LAB_NET_MODE` (in `lab.env`) decides where the k3d nodes sit on the network. It's
-a cluster-create-time choice, so changing it needs `task reset`.
+a cluster-create-time choice, so changing it needs `task reset`. There are two
+**L2 LAN** modes that put the nodes directly on your LAN — `ipvlan` (default) and
+`macvlan` — plus the self-contained `bridge` fallback. The two L2 modes share all
+of the lab's logic (the preflight, the derived IP-range, the host shim, the
+kubeconfig rewrite, `--no-lb`); they differ only in the Docker network driver and
+the host-shim link type.
 
 ### `ipvlan` — nodes directly on your LAN (default)
 
@@ -106,7 +112,7 @@ How it's assembled:
 1. A **Docker ipvlan-L2 network** on the parent NIC (`LAB_NET_PARENT`, else the
    one holding `LAB_HOST_IP`), with IPAM confined to a range derived from
    `LAB_NET_NODE_IPS` so the nodes get exactly the addresses you listed.
-2. A **preflight** (`scripts/ipvlan-preflight.py`) validates `LAB_NET_*` first —
+2. A **preflight** (`scripts/l2-preflight.py`) validates `LAB_NET_*` first —
    count vs `LAB_AGENTS`, subnet membership, contiguity, aligned start, and
    collisions with the gateway/shim/host — and refuses to build on bad input.
 3. A **host shim** (`k3dshim0` at `LAB_NET_SHIM_IP`). ipvlan isolates a parent NIC
@@ -121,8 +127,28 @@ How it's assembled:
 
 Because there's no host port-publish, apps and the Argo UI answer on the **node
 LAN IPs**, not `LAB_HOST_IP` — `task health`/`test`/`argocd:ui` resolve this for
-you. ipvlan (not macvlan) is used so **no promiscuous mode / MAC-spoofing** is
-needed on the hypervisor vSwitch.
+you. ipvlan is the **default** because it shares the parent NIC's MAC, so it needs
+**no promiscuous mode / MAC-spoofing** on the hypervisor vSwitch — the one caveat
+is that every node presents the *same* MAC, which some upstream switches and load
+balancers dislike. When that's a problem, use `macvlan`.
+
+### `macvlan` — same LAN placement, one MAC per node
+
+`macvlan` is assembled **identically** to ipvlan (same preflight, IP-range, shim,
+`--no-lb`, kubeconfig rewrite, node-IP verification) — the cluster still puts the
+nodes on your LAN at `LAB_NET_NODE_IPS`. The only differences are under the hood:
+the Docker network is created with `-d macvlan -o macvlan_mode=bridge` and the
+host shim with `type macvlan mode bridge`.
+
+The trade-off is the mirror image of ipvlan's: each node gets its **own MAC
+address** on the LAN, which is friendlier to switches and load balancers that key
+on MAC (and can behave better with some F5/BIG-IP setups), **but** the parent NIC
+must be allowed to receive frames for those extra MACs. On a hypervisor that means
+enabling **promiscuous mode + forged transmits** (vSphere) or the equivalent on
+the vSwitch/portgroup; on bare metal the parent NIC goes promiscuous
+automatically. If those MACs are filtered, the nodes come up but their NodePorts
+are unreachable from the LAN. Switch with one line — `LAB_NET_MODE=macvlan` in
+`lab.env` — then `task reset`.
 
 ### `bridge` — self-contained, zero LAN config
 

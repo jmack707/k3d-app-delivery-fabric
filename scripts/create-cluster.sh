@@ -43,7 +43,10 @@ if [ -z "${LAB_IFACE}" ]; then
 fi
 info "Host interface: ${LAB_IFACE}"
 
-# ── Network mode: ipvlan (default, nodes on the LAN) vs bridge ────────────────
+# ── Network mode: L2 LAN (ipvlan default / macvlan) vs bridge ─────────────────
+# ipvlan and macvlan both put the nodes directly on the LAN and share all lab
+# logic (preflight, shim, kubeconfig rewrite, --no-lb); they differ only in the
+# Docker driver and host-shim link type, set where the network is created below.
 LAB_NET_MODE="${LAB_NET_MODE:-ipvlan}"
 NODEPORT_ARGS=()
 
@@ -72,26 +75,27 @@ if [ "${LAB_NET_MODE}" = "bridge" ]; then
     err "Widen NODEPORT_RANGES in lab.env, or move ARGOCD_HTTP_PORT into a range."
     exit 1
   fi
-elif [ "${LAB_NET_MODE}" = "ipvlan" ]; then
-  # Guardrails: validate the LAN settings and derive the Docker IP-range that
-  # confines k3d's nodes to exactly the addresses listed in LAB_NET_NODE_IPS.
-  : "${LAB_NET_SUBNET:?set LAB_NET_SUBNET in lab.env for ipvlan mode (or LAB_NET_MODE=bridge)}"
-  : "${LAB_NET_GATEWAY:?set LAB_NET_GATEWAY in lab.env for ipvlan mode}"
-  : "${LAB_NET_SHIM_IP:?set LAB_NET_SHIM_IP in lab.env for ipvlan mode}"
+elif lab_net_is_l2; then
+  # Guardrails (shared by ipvlan and macvlan): validate the LAN settings and
+  # derive the Docker IP-range that confines k3d's nodes to exactly the addresses
+  # listed in LAB_NET_NODE_IPS.
+  : "${LAB_NET_SUBNET:?set LAB_NET_SUBNET in lab.env for ${LAB_NET_MODE} mode (or LAB_NET_MODE=bridge)}"
+  : "${LAB_NET_GATEWAY:?set LAB_NET_GATEWAY in lab.env for ${LAB_NET_MODE} mode}"
+  : "${LAB_NET_SHIM_IP:?set LAB_NET_SHIM_IP in lab.env for ${LAB_NET_MODE} mode}"
   : "${LAB_NET_NODE_IPS:?set LAB_NET_NODE_IPS in lab.env (one LAN IP per node: 1 server + LAB_AGENTS agents)}"
   EXPECTED_NODES=$(( 1 + ${LAB_AGENTS:-2} ))
   # shellcheck disable=SC2086  # LAB_NET_NODE_IPS is an intentional word list
-  if ! LAB_NET_IPRANGE="$(python3 "${SCRIPT_DIR}/ipvlan-preflight.py" \
+  if ! LAB_NET_IPRANGE="$(python3 "${SCRIPT_DIR}/l2-preflight.py" \
         "${LAB_NET_SUBNET}" "${LAB_NET_GATEWAY}" "${LAB_NET_SHIM_IP}" "${LAB_HOST_IP}" \
         "${EXPECTED_NODES}" ${LAB_NET_NODE_IPS})"; then
-    err "ipvlan preflight failed:"
+    err "${LAB_NET_MODE} preflight failed:"
     printf '%s\n' "${LAB_NET_IPRANGE}" | sed 's/^/    /' >&2
     err "Fix lab.env, or set LAB_NET_MODE=bridge for a self-contained cluster."
     exit 1
   fi
-  info "Network mode: ipvlan — nodes ${LAB_NET_NODE_IPS// /, } (Docker range ${LAB_NET_IPRANGE})"
+  info "Network mode: ${LAB_NET_MODE} — nodes ${LAB_NET_NODE_IPS// /, } (Docker range ${LAB_NET_IPRANGE})"
 else
-  err "Invalid LAB_NET_MODE '${LAB_NET_MODE}'. Valid: ipvlan | bridge"
+  err "Invalid LAB_NET_MODE '${LAB_NET_MODE}'. Valid: ipvlan | macvlan | bridge"
   exit 1
 fi
 
@@ -132,31 +136,64 @@ DHEOF
   ok "Docker Hub auth configured for node image pulls (DOCKERHUB_* from lab.secrets)"
 fi
 
-# ── ipvlan network + host shim (ipvlan mode only) ─────────────────────────────
+# ── L2 LAN network + host shim (ipvlan / macvlan modes only) ──────────────────
 LAB_NET_NAME="${CLUSTER_NAME}-lan"
 SHIM_IF="k3dshim0"
-if [ "${LAB_NET_MODE}" = "ipvlan" ]; then
+if lab_net_is_l2; then
   PARENT="${LAB_NET_PARENT:-${LAB_IFACE}}"
 
+  # The only place the two L2 modes diverge: the Docker network driver and the
+  # host-shim link type. macvlan gives each node its own MAC on the LAN (so the
+  # parent NIC / vSwitch must allow promiscuous mode + forged transmits); ipvlan
+  # shares the parent's MAC and needs neither.
+  if [ "${LAB_NET_MODE}" = "macvlan" ]; then
+    NET_DRIVER="macvlan"; NET_DRIVER_OPT="macvlan_mode=bridge"
+    SHIM_LINK_ARGS=(type macvlan mode bridge)
+  else
+    NET_DRIVER="ipvlan";  NET_DRIVER_OPT="ipvlan_mode=l2"
+    SHIM_LINK_ARGS=(type ipvlan mode l2)
+  fi
+
+  # The LAN network and shim both survive 'task down'/'reset', so on an
+  # ipvlan<->macvlan switch a stale one from the previous mode would otherwise be
+  # reused and the switch would silently not take effect. If one exists with the
+  # wrong driver, remove it so it gets recreated with the requested driver below.
+  if docker network inspect "${LAB_NET_NAME}" >/dev/null 2>&1; then
+    EXISTING_DRIVER="$(docker network inspect -f '{{.Driver}}' "${LAB_NET_NAME}" 2>/dev/null || true)"
+    if [ "${EXISTING_DRIVER}" != "${NET_DRIVER}" ]; then
+      info "Network '${LAB_NET_NAME}' is '${EXISTING_DRIVER}', want '${NET_DRIVER}' — recreating for the mode switch..."
+      docker network rm "${LAB_NET_NAME}" >/dev/null
+    fi
+  fi
+
   if ! docker network inspect "${LAB_NET_NAME}" >/dev/null 2>&1; then
-    info "Creating ipvlan L2 network '${LAB_NET_NAME}' on parent ${PARENT}..."
-    docker network create -d ipvlan \
-      -o ipvlan_mode=l2 -o parent="${PARENT}" \
+    info "Creating ${NET_DRIVER} L2 network '${LAB_NET_NAME}' on parent ${PARENT}..."
+    docker network create -d "${NET_DRIVER}" \
+      -o "${NET_DRIVER_OPT}" -o parent="${PARENT}" \
       --subnet "${LAB_NET_SUBNET}" \
       --gateway "${LAB_NET_GATEWAY}" \
       --ip-range "${LAB_NET_IPRANGE}" \
       "${LAB_NET_NAME}"
-    ok "ipvlan network created"
+    ok "${NET_DRIVER} network created"
   else
-    ok "ipvlan network '${LAB_NET_NAME}' already exists"
+    ok "${NET_DRIVER} network '${LAB_NET_NAME}' already exists"
   fi
 
-  # Host shim so the parent host can talk to its own ipvlan children (kubectl, the
-  # registry mirror, Gitea). NOT persistent across reboots — see
+  # Host shim so the parent host can talk to its own L2 children (kubectl, the
+  # registry mirror, Gitea). ipvlan and macvlan both isolate the parent NIC from
+  # its own containers; the shim (created with the same driver as the network)
+  # restores that path. NOT persistent across reboots — see
   # docs/troubleshooting.md to make it survive a reboot.
+  # Like the network, an existing shim of the wrong driver (a mode switch) is
+  # removed so it gets recreated to match — 'ip -d link' reports "<driver> mode …".
+  if ip link show "${SHIM_IF}" >/dev/null 2>&1 \
+     && ! ip -d link show "${SHIM_IF}" | grep -qE "${NET_DRIVER}[[:space:]]+mode"; then
+    info "Host shim ${SHIM_IF} has the wrong driver for ${NET_DRIVER} — recreating..."
+    sudo ip link del "${SHIM_IF}"
+  fi
   if ! ip link show "${SHIM_IF}" >/dev/null 2>&1; then
     info "Creating host shim ${SHIM_IF} (${LAB_NET_SHIM_IP}) for node↔host traffic..."
-    sudo ip link add "${SHIM_IF}" link "${PARENT}" type ipvlan mode l2
+    sudo ip link add "${SHIM_IF}" link "${PARENT}" "${SHIM_LINK_ARGS[@]}"
     sudo ip addr add "${LAB_NET_SHIM_IP}/32" dev "${SHIM_IF}"
     sudo ip link set "${SHIM_IF}" up
   else
@@ -180,10 +217,10 @@ K3D_COMMON=(
   --timeout 120s
 )
 
-if [ "${LAB_NET_MODE}" = "ipvlan" ]; then
+if lab_net_is_l2; then
   # Nodes join the LAN network; no k3d LB and no host port-publish (unsupported on
-  # ipvlan). Each node's only IP is its LAN IP, so k3s advertises that as the node
-  # InternalIP — exactly what an external CIS/BIG-IP needs.
+  # ipvlan/macvlan). Each node's only IP is its LAN IP, so k3s advertises that as
+  # the node InternalIP — exactly what an external CIS/BIG-IP needs.
   k3d cluster create "${CLUSTER_NAME}" \
     "${K3D_COMMON[@]}" \
     --network "${LAB_NET_NAME}" \
@@ -194,11 +231,11 @@ else
     "${NODEPORT_ARGS[@]}"
 fi
 
-# ── ipvlan: point kubeconfig at the server's LAN IP (reachable via the shim) ───
-# On ipvlan, Docker can't publish the API port to the host, so fix the kubeconfig
-# server to the server node's LAN IP. k3s cert SANs include the node IP so TLS
-# still validates, and the shim route makes it reachable.
-if [ "${LAB_NET_MODE}" = "ipvlan" ]; then
+# ── L2: point kubeconfig at the server's LAN IP (reachable via the shim) ───────
+# On ipvlan/macvlan, Docker can't publish the API port to the host, so fix the
+# kubeconfig server to the server node's LAN IP. k3s cert SANs include the node IP
+# so TLS still validates, and the shim route makes it reachable.
+if lab_net_is_l2; then
   SERVER_IP="$(docker inspect -f \
     "{{(index .NetworkSettings.Networks \"${LAB_NET_NAME}\").IPAddress}}" \
     "k3d-${CLUSTER_NAME}-server-0" 2>/dev/null)"
@@ -233,8 +270,8 @@ kubectl get nodes
 
 # ── iptables DOCKER-USER rule (bridge only) ───────────────────────────────────
 # Lets traffic entering on the LAN interface be forwarded to bridge-network
-# containers, so an external device can route to the node IPs. Not needed on
-# ipvlan, where the nodes already sit on the LAN.
+# containers, so an external device can route to the node IPs. Not needed in the
+# L2 modes (ipvlan/macvlan), where the nodes already sit on the LAN.
 if [ "${LAB_NET_MODE}" = "bridge" ]; then
   info "Adding iptables DOCKER-USER FORWARD rule for ${LAB_IFACE}..."
   if ! sudo iptables -C DOCKER-USER -i "${LAB_IFACE}" -j ACCEPT 2>/dev/null; then

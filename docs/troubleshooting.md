@@ -309,8 +309,10 @@ if it hangs, `sudo ethtool -K <parent-nic> tso off gso off gro off` on the host.
 
 `LAB_NET_MODE=ipvlan` is the **default**: it puts the k3d nodes **directly on your
 LAN** at the addresses you list in `LAB_NET_NODE_IPS`, so an external device (e.g.
-F5 BIG-IP) reaches node NodePorts at L2 with no host route. Set the LAN details in
-`lab.env`, then build:
+F5 BIG-IP) reaches node NodePorts at L2 with no host route. `LAB_NET_MODE=macvlan`
+is the sibling L2 mode — same LAN placement and the same `LAB_NET_*` settings, but
+each node gets its **own MAC** (see [ipvlan vs macvlan](#ipvlan-vs-macvlan) below).
+Set the LAN details in `lab.env`, then build:
 
 ```bash
 task down        # or task reset
@@ -328,7 +330,7 @@ LAB_NET_NODE_IPS="172.16.20.192 172.16.20.193 172.16.20.194" # 1 server + LAB_AG
 LAB_NET_SHIM_IP=172.16.20.250
 ```
 
-**Guardrails.** A preflight (`scripts/ipvlan-preflight.py`) validates these before
+**Guardrails.** A preflight (`scripts/l2-preflight.py`) validates these before
 building and refuses on: wrong count vs `LAB_AGENTS`, addresses outside the subnet,
 collisions with the gateway/shim/`LAB_HOST_IP`, non-contiguous IPs, or a start that
 isn't on an aligned boundary (it prints the nearest valid start). After the cluster
@@ -346,9 +348,16 @@ adds a **host shim** (`k3dshim0`, `LAB_NET_SHIM_IP`) so the host and node→host
 services (registry, Gitea) can reach the otherwise-isolated nodes. `task config`
 shows the resolved Gitea/registry address (the shim IP under ipvlan).
 
-**ipvlan (not macvlan)** so it needs **no promiscuous mode / MAC-spoofing** on the
-hypervisor. On Proxmox/KVM, still make sure the VM NIC's firewall **IP/MAC filter
-is off**, or the container IPs are dropped.
+<a id="ipvlan-vs-macvlan"></a>
+**ipvlan vs macvlan.** The default `ipvlan` shares the parent NIC's MAC, so it
+needs **no promiscuous mode / MAC-spoofing** on the hypervisor — every node
+presents the *same* MAC. `macvlan` (`LAB_NET_MODE=macvlan`) is assembled the same
+way but gives each node its **own MAC**, which some switches and load balancers
+prefer; in return the parent NIC must be allowed to receive those extra MACs —
+enable **promiscuous mode + forged transmits** on the vSphere portgroup (bare
+metal goes promiscuous automatically). If the MACs are filtered, the nodes come up
+but their NodePorts are unreachable. On Proxmox/KVM, either way make sure the VM
+NIC's firewall **IP/MAC filter is off**, or the container IPs are dropped.
 
 **The shim is not reboot-persistent.** Re-running `task up` recreates it, or make
 it permanent (example for the `172.16.20.0/24` lab; adjust to your values):
@@ -370,6 +379,9 @@ ExecStop=/sbin/ip link del k3dshim0
 WantedBy=multi-user.target
 ```
 
+> On `macvlan`, make the shim the matching driver: swap the first `ExecStart` for
+> `ExecStart=/sbin/ip link add k3dshim0 link eth0 type macvlan mode bridge`.
+
 **BIG-IP pool members go green with no route.** CIS now advertises the nodes'
 LAN IPs (`172.16.20.x:NodePort`), directly reachable from the BIG-IP self-IP on
 the same subnet. The static route from the bridge workaround is no longer needed —
@@ -384,3 +396,53 @@ shim is up (`ip addr show k3dshim0`) and the route exists
 **Revert to the default.** Set `LAB_NET_MODE=bridge`, `task reset`. The leftover
 ipvlan network and shim are harmless, but you can remove them:
 `docker network rm <cluster>-lan` and `sudo ip link del k3dshim0`.
+
+---
+
+## F5 CIS logs "Cilium node podCIDR annotation not found"
+
+**Symptom.** An external F5 BIG-IP CIS pointed at the lab logs, repeatedly:
+
+```
+[WARNING] Cilium node podCIDR annotation not found on node k3d-…-agent-0, node has spec.podCIDR …
+```
+
+**Cause.** CIS is running in **cluster / static-routing mode** (BIG-IP routes to
+pod IPs), where it needs each node's pod CIDR. It reads that from a Node
+annotation — `network.cilium.io/ipv4-pod-cidr` on Cilium ≥ 1.13, or the legacy
+`io.cilium.network.ipv4-pod-cidr` — and takes the node IP from
+`node.Status.Addresses`. This lab installs Cilium with **`ipam.mode=kubernetes`**,
+where the pod CIDR is authoritative on `node.spec.podCIDR` (allocated by k3s from
+`10.42.0.0/16`) and Cilium **does not write that annotation** — it only annotates
+when it *owns* CIDR allocation (cluster-pool / cluster-scope IPAM). So the
+annotation is absent and CIS warns. Note `annotateK8sNode=true` does **not** fix
+this under `kubernetes` IPAM — it stays inert because Cilium isn't the CIDR owner.
+
+**Fix (built in).** `scripts/install-cilium.sh` copies each node's `spec.podCIDR`
+into the `network.cilium.io/ipv4-pod-cidr` annotation after the CNI is up,
+re-applied on every `task up` / `task reset`, so the CIS integration survives a
+rebuild. Verify:
+
+```bash
+kubectl get nodes -o custom-columns=\
+NAME:.metadata.name,\
+SPEC_PODCIDR:.spec.podCIDR,\
+CILIUM_ANNO:.metadata.annotations.'network\.cilium\.io/ipv4-pod-cidr'
+# CILIUM_ANNO should equal SPEC_PODCIDR on every node
+```
+
+If a node shows `<none>`, re-run `bash scripts/install-cilium.sh` (idempotent). To
+stamp it by hand as a one-off:
+
+```bash
+for n in $(kubectl get nodes -o jsonpath='{.items[*].metadata.name}'); do
+  cidr=$(kubectl get node "$n" -o jsonpath='{.spec.podCIDR}')
+  kubectl annotate node "$n" "network.cilium.io/ipv4-pod-cidr=$cidr" --overwrite
+done
+```
+
+**Don't need cluster mode?** If BIG-IP can reach the apps as `<node-IP>:<NodePort>`
+(the default with `ipvlan`/`macvlan` — nodes are on the LAN), run CIS with
+`--pool-member-type=nodeport` instead. In nodeport mode CIS never reads pod CIDRs,
+so this warning disappears entirely and no annotation is required. See
+[Wiring an external BIG-IP (CIS)](operations.md#wiring-an-external-big-ip-cis).

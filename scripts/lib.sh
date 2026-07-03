@@ -168,19 +168,32 @@ load_lab_env() {
   # 'task health'/'test' read the live cluster, so no app lists are needed here.
   export LAB_PROFILE="${LAB_PROFILE:-mixed}"
 
-  # Network mode: ipvlan (default — nodes directly on the LAN) or bridge.
+  # Network mode: ipvlan (default) or macvlan — both put the nodes directly on
+  # the LAN — or bridge (self-contained fallback).
   export LAB_NET_MODE="${LAB_NET_MODE:-ipvlan}"
 
   validate_lab_host_ip
 }
 
 # ── Network-mode address helpers ──────────────────────────────────────────────
+# lab_net_is_l2 — true when the nodes sit directly on the LAN (ipvlan or macvlan),
+# as opposed to the bridge fallback. The two L2 drivers share all lab logic and
+# differ only in the Docker network driver and host-shim link type, so every
+# "nodes are on the LAN" branch keys off this predicate rather than a specific
+# driver name.
+lab_net_is_l2() {
+  case "${LAB_NET_MODE:-bridge}" in
+    ipvlan|macvlan) return 0 ;;
+    *)              return 1 ;;
+  esac
+}
+
 # cluster_host_addr — the address the CLUSTER (nodes/pods) uses to reach host-side
 # services (the local registry mirror, Gitea). On the default bridge that is k3d's
-# injected host.k3d.internal. Under ipvlan the parent NIC is isolated from its own
-# containers, so nodes reach the host via the shim IP instead.
+# injected host.k3d.internal. Under ipvlan/macvlan the parent NIC is isolated from
+# its own containers, so nodes reach the host via the shim IP instead.
 cluster_host_addr() {
-  if [ "${LAB_NET_MODE:-bridge}" = "ipvlan" ]; then
+  if lab_net_is_l2; then
     echo "${LAB_NET_SHIM_IP:-172.16.20.250}"
   else
     echo "host.k3d.internal"
@@ -188,11 +201,11 @@ cluster_host_addr() {
 }
 
 # app_access_host — the address the HOST uses to reach app NodePorts. Bridge
-# publishes them on LAB_HOST_IP; under ipvlan there is no host publish, so use a
-# live node IP (reachable via the shim route). Falls back to LAB_HOST_IP when the
-# cluster isn't up yet or no node IP can be read.
+# publishes them on LAB_HOST_IP; under ipvlan/macvlan there is no host publish, so
+# use a live node IP (reachable via the shim route). Falls back to LAB_HOST_IP when
+# the cluster isn't up yet or no node IP can be read.
 app_access_host() {
-  if [ "${LAB_NET_MODE:-bridge}" = "ipvlan" ]; then
+  if lab_net_is_l2; then
     local nip
     nip=$(kubectl get nodes \
       -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' \
