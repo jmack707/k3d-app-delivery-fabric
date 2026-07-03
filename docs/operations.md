@@ -265,6 +265,12 @@ at the lab.
 > node subnet via `LAB_HOST_IP`, since the nodes aren't on the LAN. ipvlan removes
 > that step.
 
+The steps above use **nodeport** pool members (`<node-IP>:<NodePort>`), which the
+`ipvlan`/`macvlan` LAN placement makes reachable at L2. If instead you run CIS in
+**cluster / static-routing mode** (BIG-IP → pod IPs) and see
+`Cilium node podCIDR annotation not found`, see
+[F5 CIS logs "Cilium node podCIDR annotation not found"](troubleshooting.md#f5-cis-logs-cilium-node-podcidr-annotation-not-found).
+
 ---
 
 ## Argo CD access

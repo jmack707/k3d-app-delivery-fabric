@@ -396,3 +396,53 @@ shim is up (`ip addr show k3dshim0`) and the route exists
 **Revert to the default.** Set `LAB_NET_MODE=bridge`, `task reset`. The leftover
 ipvlan network and shim are harmless, but you can remove them:
 `docker network rm <cluster>-lan` and `sudo ip link del k3dshim0`.
+
+---
+
+## F5 CIS logs "Cilium node podCIDR annotation not found"
+
+**Symptom.** An external F5 BIG-IP CIS pointed at the lab logs, repeatedly:
+
+```
+[WARNING] Cilium node podCIDR annotation not found on node k3d-…-agent-0, node has spec.podCIDR …
+```
+
+**Cause.** CIS is running in **cluster / static-routing mode** (BIG-IP routes to
+pod IPs), where it needs each node's pod CIDR. It reads that from a Node
+annotation — `network.cilium.io/ipv4-pod-cidr` on Cilium ≥ 1.13, or the legacy
+`io.cilium.network.ipv4-pod-cidr` — and takes the node IP from
+`node.Status.Addresses`. This lab installs Cilium with **`ipam.mode=kubernetes`**,
+where the pod CIDR is authoritative on `node.spec.podCIDR` (allocated by k3s from
+`10.42.0.0/16`) and Cilium **does not write that annotation** — it only annotates
+when it *owns* CIDR allocation (cluster-pool / cluster-scope IPAM). So the
+annotation is absent and CIS warns. Note `annotateK8sNode=true` does **not** fix
+this under `kubernetes` IPAM — it stays inert because Cilium isn't the CIDR owner.
+
+**Fix (built in).** `scripts/install-cilium.sh` copies each node's `spec.podCIDR`
+into the `network.cilium.io/ipv4-pod-cidr` annotation after the CNI is up,
+re-applied on every `task up` / `task reset`, so the CIS integration survives a
+rebuild. Verify:
+
+```bash
+kubectl get nodes -o custom-columns=\
+NAME:.metadata.name,\
+SPEC_PODCIDR:.spec.podCIDR,\
+CILIUM_ANNO:.metadata.annotations.'network\.cilium\.io/ipv4-pod-cidr'
+# CILIUM_ANNO should equal SPEC_PODCIDR on every node
+```
+
+If a node shows `<none>`, re-run `bash scripts/install-cilium.sh` (idempotent). To
+stamp it by hand as a one-off:
+
+```bash
+for n in $(kubectl get nodes -o jsonpath='{.items[*].metadata.name}'); do
+  cidr=$(kubectl get node "$n" -o jsonpath='{.spec.podCIDR}')
+  kubectl annotate node "$n" "network.cilium.io/ipv4-pod-cidr=$cidr" --overwrite
+done
+```
+
+**Don't need cluster mode?** If BIG-IP can reach the apps as `<node-IP>:<NodePort>`
+(the default with `ipvlan`/`macvlan` — nodes are on the LAN), run CIS with
+`--pool-member-type=nodeport` instead. In nodeport mode CIS never reads pod CIDRs,
+so this warning disappears entirely and no annotation is required. See
+[Wiring an external BIG-IP (CIS)](operations.md#wiring-an-external-big-ip-cis).
