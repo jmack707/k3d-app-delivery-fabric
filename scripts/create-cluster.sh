@@ -154,6 +154,18 @@ if lab_net_is_l2; then
     SHIM_LINK_ARGS=(type ipvlan mode l2)
   fi
 
+  # The LAN network and shim both survive 'task down'/'reset', so on an
+  # ipvlan<->macvlan switch a stale one from the previous mode would otherwise be
+  # reused and the switch would silently not take effect. If one exists with the
+  # wrong driver, remove it so it gets recreated with the requested driver below.
+  if docker network inspect "${LAB_NET_NAME}" >/dev/null 2>&1; then
+    EXISTING_DRIVER="$(docker network inspect -f '{{.Driver}}' "${LAB_NET_NAME}" 2>/dev/null || true)"
+    if [ "${EXISTING_DRIVER}" != "${NET_DRIVER}" ]; then
+      info "Network '${LAB_NET_NAME}' is '${EXISTING_DRIVER}', want '${NET_DRIVER}' — recreating for the mode switch..."
+      docker network rm "${LAB_NET_NAME}" >/dev/null
+    fi
+  fi
+
   if ! docker network inspect "${LAB_NET_NAME}" >/dev/null 2>&1; then
     info "Creating ${NET_DRIVER} L2 network '${LAB_NET_NAME}' on parent ${PARENT}..."
     docker network create -d "${NET_DRIVER}" \
@@ -172,6 +184,13 @@ if lab_net_is_l2; then
   # its own containers; the shim (created with the same driver as the network)
   # restores that path. NOT persistent across reboots — see
   # docs/troubleshooting.md to make it survive a reboot.
+  # Like the network, an existing shim of the wrong driver (a mode switch) is
+  # removed so it gets recreated to match — 'ip -d link' reports "<driver> mode …".
+  if ip link show "${SHIM_IF}" >/dev/null 2>&1 \
+     && ! ip -d link show "${SHIM_IF}" | grep -qE "${NET_DRIVER}[[:space:]]+mode"; then
+    info "Host shim ${SHIM_IF} has the wrong driver for ${NET_DRIVER} — recreating..."
+    sudo ip link del "${SHIM_IF}"
+  fi
   if ! ip link show "${SHIM_IF}" >/dev/null 2>&1; then
     info "Creating host shim ${SHIM_IF} (${LAB_NET_SHIM_IP}) for node↔host traffic..."
     sudo ip link add "${SHIM_IF}" link "${PARENT}" "${SHIM_LINK_ARGS[@]}"
