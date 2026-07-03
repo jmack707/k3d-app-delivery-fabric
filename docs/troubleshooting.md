@@ -253,7 +253,7 @@ task registry:setup
 task registry:cache     # pre-pull all lab images into the local registry
 ```
 
-k3d mirrors `host.k3d.internal:5000` (the shim IP in ipvlan mode), so cached
+k3d mirrors `host.k3d.internal:5000` (the shim IP in macvlan mode), so cached
 images are used automatically.
 
 **Avoid Docker Hub rate limits.** Anonymous Docker Hub pulls are capped
@@ -300,18 +300,18 @@ kubectl -n crapi delete pod $(kubectl -n crapi get pods --field-selector=status.
 **Prevent it:** run `task registry:cache` before `task up`, and/or set the
 `DOCKERHUB_*` credentials above so pulls are authenticated (fewer rate-limit
 stalls). If node pulls stall *repeatedly* (not a one-off), suspect NIC-offload /
-PMTUD on the ipvlan path — test `docker exec k3d-<cluster>-agent-0 wget -qO /dev/null https://speed.hetzner.de/100MB.bin`;
+PMTUD on the macvlan path — test `docker exec k3d-<cluster>-agent-0 wget -qO /dev/null https://speed.hetzner.de/100MB.bin`;
 if it hangs, `sudo ethtool -K <parent-nic> tso off gso off gro off` on the host.
 
 ---
 
-## ipvlan mode — nodes on the LAN for an external load balancer
+## macvlan mode — nodes on the LAN for an external load balancer
 
-`LAB_NET_MODE=ipvlan` is the **default**: it puts the k3d nodes **directly on your
-LAN** at the addresses you list in `LAB_NET_NODE_IPS`, so an external device (e.g.
-F5 BIG-IP) reaches node NodePorts at L2 with no host route. `LAB_NET_MODE=macvlan`
-is the sibling L2 mode — same LAN placement and the same `LAB_NET_*` settings, but
-each node gets its **own MAC** (see [ipvlan vs macvlan](#ipvlan-vs-macvlan) below).
+`LAB_NET_MODE=macvlan` is the **default**: it puts the k3d nodes **directly on your
+LAN** at the addresses you list in `LAB_NET_NODE_IPS`, each with its own MAC, so an
+external device (e.g. F5 BIG-IP) reaches node NodePorts at L2 with no host route.
+The one prerequisite is on the hypervisor (see
+[macvlan vSwitch requirements](#macvlan-vswitch-requirements) below).
 Set the LAN details in `lab.env`, then build:
 
 ```bash
@@ -323,7 +323,7 @@ kubectl get nodes -o wide     # INTERNAL-IP should equal your LAB_NET_NODE_IPS
 `lab.env` keys:
 
 ```ini
-LAB_NET_MODE=ipvlan
+LAB_NET_MODE=macvlan
 LAB_NET_SUBNET=172.16.20.0/24
 LAB_NET_GATEWAY=172.16.20.1                                  # your real router
 LAB_NET_NODE_IPS="172.16.20.192 172.16.20.193 172.16.20.194" # 1 server + LAB_AGENTS
@@ -341,23 +341,22 @@ and warns if they differ.
 Docker bridge and the `LAB_NET_*` values are ignored (external reachability then via
 `LAB_HOST_IP` NodePorts or a static route).
 
-**How it works.** `create-cluster.sh` pre-creates an ipvlan-L2 Docker network on
+**How it works.** `create-cluster.sh` pre-creates a macvlan-L2 Docker network on
 the NIC that holds `LAB_HOST_IP` (override with `LAB_NET_PARENT`), confines its IPAM
 to a range derived from `LAB_NET_NODE_IPS`, runs k3d with `--network … --no-lb`, and
 adds a **host shim** (`k3dshim0`, `LAB_NET_SHIM_IP`) so the host and node→host
 services (registry, Gitea) can reach the otherwise-isolated nodes. `task config`
-shows the resolved Gitea/registry address (the shim IP under ipvlan).
+shows the resolved Gitea/registry address (the shim IP under macvlan).
 
-<a id="ipvlan-vs-macvlan"></a>
-**ipvlan vs macvlan.** The default `ipvlan` shares the parent NIC's MAC, so it
-needs **no promiscuous mode / MAC-spoofing** on the hypervisor — every node
-presents the *same* MAC. `macvlan` (`LAB_NET_MODE=macvlan`) is assembled the same
-way but gives each node its **own MAC**, which some switches and load balancers
-prefer; in return the parent NIC must be allowed to receive those extra MACs —
+<a id="macvlan-vswitch-requirements"></a>
+**macvlan vSwitch requirements.** macvlan gives each node its **own MAC** on the
+LAN, so the parent NIC must be allowed to receive frames for those extra MACs:
 enable **promiscuous mode + forged transmits** on the vSphere portgroup (bare
 metal goes promiscuous automatically). If the MACs are filtered, the nodes come up
-but their NodePorts are unreachable. On Proxmox/KVM, either way make sure the VM
+but their NodePorts are unreachable from the LAN. On Proxmox/KVM, make sure the VM
 NIC's firewall **IP/MAC filter is off**, or the container IPs are dropped.
+(Distinct per-node MACs are also what makes macvlan friendlier to switches and load
+balancers that key on MAC, including some F5/BIG-IP setups.)
 
 **The shim is not reboot-persistent.** Re-running `task up` recreates it, or make
 it permanent (example for the `172.16.20.0/24` lab; adjust to your values):
@@ -370,7 +369,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/sbin/ip link add k3dshim0 link eth0 type ipvlan mode l2
+ExecStart=/sbin/ip link add k3dshim0 link eth0 type macvlan mode bridge
 ExecStart=/sbin/ip addr add 172.16.20.250/32 dev k3dshim0
 ExecStart=/sbin/ip link set k3dshim0 up
 ExecStart=/sbin/ip route replace 172.16.20.192/27 dev k3dshim0
@@ -379,22 +378,19 @@ ExecStop=/sbin/ip link del k3dshim0
 WantedBy=multi-user.target
 ```
 
-> On `macvlan`, make the shim the matching driver: swap the first `ExecStart` for
-> `ExecStart=/sbin/ip link add k3dshim0 link eth0 type macvlan mode bridge`.
-
 **BIG-IP pool members go green with no route.** CIS now advertises the nodes'
 LAN IPs (`172.16.20.x:NodePort`), directly reachable from the BIG-IP self-IP on
 the same subnet. The static route from the bridge workaround is no longer needed —
 delete it.
 
-**Symptom: `kubectl` can't reach the API after switching.** On ipvlan the API
+**Symptom: `kubectl` can't reach the API after switching.** On macvlan the API
 port isn't published to the host; `create-cluster.sh` rewrites the kubeconfig to
 the server node's LAN IP (reached via the shim). If it still fails, confirm the
 shim is up (`ip addr show k3dshim0`) and the route exists
 (`ip route get <server-LAN-IP>`).
 
 **Revert to the default.** Set `LAB_NET_MODE=bridge`, `task reset`. The leftover
-ipvlan network and shim are harmless, but you can remove them:
+macvlan network and shim are harmless, but you can remove them:
 `docker network rm <cluster>-lan` and `sudo ip link del k3dshim0`.
 
 ---
@@ -442,7 +438,7 @@ done
 ```
 
 **Don't need cluster mode?** If BIG-IP can reach the apps as `<node-IP>:<NodePort>`
-(the default with `ipvlan`/`macvlan` — nodes are on the LAN), run CIS with
+(the default with `macvlan` — nodes are on the LAN), run CIS with
 `--pool-member-type=nodeport` instead. In nodeport mode CIS never reads pod CIDRs,
 so this warning disappears entirely and no annotation is required. See
 [Wiring an external BIG-IP (CIS)](operations.md#wiring-an-external-big-ip-cis).

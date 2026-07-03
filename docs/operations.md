@@ -16,7 +16,7 @@ Day-2 runbook. For the design behind these commands see
 sudo bash scripts/install-prereqs.sh
 
 # 2. Configure
-cp lab.env.example lab.env          # set LAB_HOST_IP; the default ipvlan mode also
+cp lab.env.example lab.env          # set LAB_HOST_IP; the default macvlan mode also
                                     # needs the LAB_NET_* LAN details (or LAB_NET_MODE=bridge)
 cp lab.secrets.example lab.secrets  # optional credentials
 
@@ -41,7 +41,7 @@ task test
 
 `LAB_HOST_IP` (your VM's primary IP,
 `ip route get 1.1.1.1 | grep -oP 'src \K[\d.]+'`) is always required. In the
-default `ipvlan` mode you also set the `LAB_NET_*` LAN details; `LAB_NET_MODE=bridge`
+default `macvlan` mode you also set the `LAB_NET_*` LAN details; `LAB_NET_MODE=bridge`
 needs nothing else. `task config` echoes the resolved config.
 
 ### What to expect on the first run
@@ -230,7 +230,7 @@ Per-controller settings are in `argocd/exposure/values.yaml`. Set
 
 ## Wiring an external BIG-IP (CIS)
 
-The lab is a ready backend for an external **F5 BIG-IP** — the default `ipvlan`
+The lab is a ready backend for an external **F5 BIG-IP** — the default `macvlan`
 mode puts the nodes on your LAN so BIG-IP reaches their NodePorts at L2. Operating
 CIS/BIG-IP is a **separate project**; this is the last-mile checklist to point it
 at the lab.
@@ -253,7 +253,7 @@ at the lab.
    ```
 4. **On the BIG-IP:** its self-IP is on the same LAN (`LAB_NET_SUBNET`), so pool
    members `<node-IP>:<NodePort>` are reachable **with no static route** — the
-   whole point of ipvlan. If members show down, verify from BIG-IP:
+   whole point of macvlan. If members show down, verify from BIG-IP:
    ```
    ping <node-IP>
    curl http://<node-IP>:<NodePort>/
@@ -262,11 +262,11 @@ at the lab.
    to answer on the monitored path.
 
 > Using `bridge` mode instead? Then BIG-IP needs a **static route** to the Docker
-> node subnet via `LAB_HOST_IP`, since the nodes aren't on the LAN. ipvlan removes
+> node subnet via `LAB_HOST_IP`, since the nodes aren't on the LAN. macvlan removes
 > that step.
 
 The steps above use **nodeport** pool members (`<node-IP>:<NodePort>`), which the
-`ipvlan`/`macvlan` LAN placement makes reachable at L2. If instead you run CIS in
+`macvlan` LAN placement makes reachable at L2. If instead you run CIS in
 **cluster / static-routing mode** (BIG-IP → pod IPs) and see
 `Cilium node podCIDR annotation not found`, see
 [F5 CIS logs "Cilium node podCIDR annotation not found"](troubleshooting.md#f5-cis-logs-cilium-node-podcidr-annotation-not-found).
@@ -276,7 +276,7 @@ The steps above use **nodeport** pool members (`<node-IP>:<NodePort>`), which th
 ## Argo CD access
 
 ```bash
-task argocd:ui          # print the UI URL (node LAN IP in ipvlan mode; LAB_HOST_IP in bridge)
+task argocd:ui          # print the UI URL (node LAN IP in macvlan mode; LAB_HOST_IP in bridge)
 task argocd:password    # print the initial admin password
 task argocd:apps        # list Applications + sync/health
 task argocd:sync        # force a hard refresh/sync of all Applications
@@ -300,42 +300,39 @@ task reset       # CNI is installed at cluster-create time, so this needs a rebu
 
 ---
 
-## Switching network mode (ipvlan ⇄ macvlan ⇄ bridge)
+## Switching network mode (macvlan ⇄ bridge)
 
 Where the nodes live is a cluster-create-time choice, so it's a `task reset`-class
 change (like CNI). See
-[architecture.md](architecture.md#network-modes-ipvlan-default-vs-bridge) for the
+[architecture.md](architecture.md#network-modes-macvlan-default-vs-bridge) for the
 full picture.
 
 ```bash
 # lab.env — default: nodes on your LAN for an external LB (e.g. F5 BIG-IP)
-LAB_NET_MODE=ipvlan
+LAB_NET_MODE=macvlan
 LAB_NET_SUBNET=172.16.20.0/24
 LAB_NET_GATEWAY=172.16.20.1                                  # your real router
 LAB_NET_NODE_IPS="172.16.20.192 172.16.20.193 172.16.20.194" # 1 server + LAB_AGENTS, contiguous, aligned
 LAB_NET_SHIM_IP=172.16.20.250
 
-# …or per-node MACs on the same LAN (same LAB_NET_* keys as above):
-# LAB_NET_MODE=macvlan
 # …or the zero-config path (no LAN details needed):
 # LAB_NET_MODE=bridge
 ```
 ```bash
 task reset
-kubectl get nodes -o wide     # ipvlan/macvlan: INTERNAL-IP == your LAB_NET_NODE_IPS
+kubectl get nodes -o wide     # macvlan: INTERNAL-IP == your LAB_NET_NODE_IPS
 ```
 
 A preflight validates the `LAB_NET_*` values and refuses to build on bad input
 (wrong count, out-of-subnet, non-contiguous, unaligned start, collisions). To
-revert, set `LAB_NET_MODE=bridge` and `task reset`; the leftover L2 network
+revert, set `LAB_NET_MODE=bridge` and `task reset`; the leftover macvlan network
 and `k3dshim0` shim are harmless (removable per
-[troubleshooting.md](troubleshooting.md#ipvlan-mode--nodes-on-the-lan-for-an-external-load-balancer)).
+[troubleshooting.md](troubleshooting.md#macvlan-mode--nodes-on-the-lan-for-an-external-load-balancer)).
 
-**ipvlan → macvlan.** Same LAN settings — just change `LAB_NET_MODE=macvlan` and
-`task reset`. The one prerequisite is on the hypervisor: the parent NIC's
-vSwitch/portgroup must allow **promiscuous mode + forged transmits** so the LAN
-sees each node's distinct MAC. Without it the nodes come up but their NodePorts are
-unreachable — see [ipvlan vs macvlan](troubleshooting.md#ipvlan-vs-macvlan).
+**Hypervisor prerequisite.** In `macvlan` mode the parent NIC's vSwitch/portgroup
+must allow **promiscuous mode + forged transmits** so the LAN sees each node's
+distinct MAC. Without it the nodes come up but their NodePorts are unreachable —
+see [macvlan vSwitch requirements](troubleshooting.md#macvlan-vswitch-requirements).
 
 ---
 
@@ -376,7 +373,7 @@ Admin user is `GITEA_ADMIN_USER` (default `giteaadmin`); set
 
 The Docker containers (cluster nodes, registry, Gitea) have `--restart always`,
 so they come back on their own. The one thing that does **not** survive a reboot
-in `ipvlan` mode is the **`k3dshim0` host shim** — without it, `kubectl`, the
+in `macvlan` mode is the **`k3dshim0` host shim** — without it, `kubectl`, the
 registry mirror, and Gitea are unreachable from the host/nodes even though the
 cluster is running.
 
@@ -388,7 +385,7 @@ task up
 
 To make the shim **persistent** across reboots instead, install the
 `k3dshim0.service` systemd unit from
-[troubleshooting.md](troubleshooting.md#ipvlan-mode--nodes-on-the-lan-for-an-external-load-balancer).
+[troubleshooting.md](troubleshooting.md#macvlan-mode--nodes-on-the-lan-for-an-external-load-balancer).
 `bridge` mode has no shim, so nothing extra is needed there.
 
 ---

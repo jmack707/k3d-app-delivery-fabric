@@ -3,8 +3,7 @@
 # Validate the L2 LAN settings from lab.env and derive the Docker --ip-range that
 # confines k3d's nodes to exactly the requested addresses. On success prints the
 # derived CIDR (stdout) and exits 0; on failure prints human-readable errors and
-# exits 1. Called by create-cluster.sh for both L2 modes (ipvlan and macvlan),
-# which share identical LAN settings and differ only in the Docker driver.
+# exits 1. Called by create-cluster.sh in macvlan mode (nodes placed on the LAN).
 #
 # Usage: l2-preflight.py SUBNET GATEWAY SHIM_IP HOST_IP EXPECTED_COUNT NODE_IP...
 import sys

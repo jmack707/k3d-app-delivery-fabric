@@ -9,7 +9,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"; lab_bootstrap
 CNI="${CNI:-cilium}"
 CLUSTER_ONLY="${CLUSTER_ONLY:-0}"
 # Host-facing address for NodePort checks: LAB_HOST_IP on bridge, a node LAN IP
-# under ipvlan/macvlan (where ports aren't published on the host).
+# under macvlan (where ports aren't published on the host).
 APP_HOST="$(app_access_host)"
 PASS=0
 FAIL=0

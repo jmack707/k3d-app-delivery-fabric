@@ -13,17 +13,17 @@ exposed lives in Git (`argocd/lab-apps/`), not here.
 
 | Variable | Default | Change needs | Notes |
 |---|---|---|---|
-| `LAB_HOST_IP` | — (required) | `task reset` | Your VM's primary IP. In `bridge` mode external clients reach apps here; in the L2 modes (`ipvlan`/`macvlan`) it's used to auto-detect the parent NIC. |
+| `LAB_HOST_IP` | — (required) | `task reset` | Your VM's primary IP. In `bridge` mode external clients reach apps here; in `macvlan` mode it's used to auto-detect the parent NIC. |
 | `LAB_DOMAIN` | `lab.local` | re-sync | Base domain for app hostnames / TLS SANs. |
 | `CLUSTER_NAME` | `k3d-app-delivery-fabric` | `task reset` | k3d cluster name. |
 | `CNI` | `cilium` | `task reset` | `cilium` or `calico` (installed post-cluster). |
 | `LAB_AGENTS` | `2` | `task reset` | k3d agent node count (server is always 1). |
-| `LAB_NET_MODE` | `ipvlan` | `task reset` | `ipvlan` (nodes on your LAN, default) · `macvlan` (same, one MAC per node — needs vSwitch promiscuous mode) · `bridge` (private Docker net, zero LAN config). |
-| `LAB_NET_PARENT` | _(blank → auto)_ | `task reset` | ipvlan/macvlan parent NIC; blank auto-detects the iface holding `LAB_HOST_IP`. |
-| `LAB_NET_SUBNET` | `172.16.20.0/24` | `task reset` | ipvlan/macvlan: your LAN subnet (CIDR). |
-| `LAB_NET_GATEWAY` | `172.16.20.1` | `task reset` | ipvlan/macvlan: your LAN's real router. |
-| `LAB_NET_NODE_IPS` | `"…192 …193 …194"` | `task reset` | ipvlan/macvlan: exact node LAN IPs — server first; count = `1 + LAB_AGENTS`; contiguous, free, aligned start. Become the CIS/BIG-IP pool members. |
-| `LAB_NET_SHIM_IP` | `172.16.20.250` | `task reset` | ipvlan/macvlan: free host address for the `k3dshim0` shim so host↔node services work. |
+| `LAB_NET_MODE` | `macvlan` | `task reset` | `macvlan` (nodes on your LAN, one MAC per node — needs vSwitch promiscuous mode + forged transmits, default) · `bridge` (private Docker net, zero LAN config). |
+| `LAB_NET_PARENT` | _(blank → auto)_ | `task reset` | macvlan parent NIC; blank auto-detects the iface holding `LAB_HOST_IP`. |
+| `LAB_NET_SUBNET` | `172.16.20.0/24` | `task reset` | macvlan: your LAN subnet (CIDR). |
+| `LAB_NET_GATEWAY` | `172.16.20.1` | `task reset` | macvlan: your LAN's real router. |
+| `LAB_NET_NODE_IPS` | `"…192 …193 …194"` | `task reset` | macvlan: exact node LAN IPs — server first; count = `1 + LAB_AGENTS`; contiguous, free, aligned start. Become the CIS/BIG-IP pool members. |
+| `LAB_NET_SHIM_IP` | `172.16.20.250` | `task reset` | macvlan: free host address for the `k3dshim0` shim so host↔node services work. |
 | `LAB_PROFILE` | `mixed` | re-bootstrap | Exposure scenario; selects `lab-apps/profiles/<name>.yaml`. |
 | `INGRESS_KIND` | `none` | re-bootstrap | Routing layer flavour: `none`/`nginx`/`cis`/`gateway`. |
 | `NODEPORT_RANGES` | `"30080-30099 30440-30459"` | `task reset` | **bridge only** — host NodePort bands published at create (the L2 modes don't host-publish). |
@@ -140,9 +140,8 @@ Run `task --list` for the live list. Grouped here by area.
 | VAmPI HTTPS | `30446` | when TLS enabled. |
 | Argo CD UI | `30090` | HTTP (insecure, lab only). |
 
-**Where a NodePort answers depends on `LAB_NET_MODE`:** in the L2 modes
-(`ipvlan` default / `macvlan`) on the **node LAN IPs** (`LAB_NET_NODE_IPS`); in
-`bridge` on `LAB_HOST_IP` (only
+**Where a NodePort answers depends on `LAB_NET_MODE`:** in `macvlan` (default) on
+the **node LAN IPs** (`LAB_NET_NODE_IPS`); in `bridge` on `LAB_HOST_IP` (only
 then do `NODEPORT_RANGES` apply — the ports must be published at create). A
 ClusterIP app publishes **no** NodePort. Per-app port assignments are in
 `argocd/lab-apps/values.yaml`.
@@ -227,7 +226,7 @@ k3d-app-delivery-fabric/
 ├── lab.secrets.example       credentials template (gitignored when copied)
 ├── scripts/                  bootstrap + lifecycle + helpers
 │   ├── lib.sh                shared helpers + APP_META + GitOps-source resolver
-│   ├── create-cluster.sh     k3d cluster (ipvlan/macvlan/bridge, NodePort ranges, shim)
+│   ├── create-cluster.sh     k3d cluster (macvlan/bridge, NodePort ranges, shim)
 │   ├── l2-preflight.py       validates LAB_NET_* + derives the Docker IP-range
 │   ├── config-show.sh        `task config` — lab config + GitOps source view
 │   ├── check-prereqs.sh / install-prereqs.sh   (verify / install tooling)
