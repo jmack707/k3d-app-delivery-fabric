@@ -309,8 +309,10 @@ if it hangs, `sudo ethtool -K <parent-nic> tso off gso off gro off` on the host.
 
 `LAB_NET_MODE=ipvlan` is the **default**: it puts the k3d nodes **directly on your
 LAN** at the addresses you list in `LAB_NET_NODE_IPS`, so an external device (e.g.
-F5 BIG-IP) reaches node NodePorts at L2 with no host route. Set the LAN details in
-`lab.env`, then build:
+F5 BIG-IP) reaches node NodePorts at L2 with no host route. `LAB_NET_MODE=macvlan`
+is the sibling L2 mode — same LAN placement and the same `LAB_NET_*` settings, but
+each node gets its **own MAC** (see [ipvlan vs macvlan](#ipvlan-vs-macvlan) below).
+Set the LAN details in `lab.env`, then build:
 
 ```bash
 task down        # or task reset
@@ -328,7 +330,7 @@ LAB_NET_NODE_IPS="172.16.20.192 172.16.20.193 172.16.20.194" # 1 server + LAB_AG
 LAB_NET_SHIM_IP=172.16.20.250
 ```
 
-**Guardrails.** A preflight (`scripts/ipvlan-preflight.py`) validates these before
+**Guardrails.** A preflight (`scripts/l2-preflight.py`) validates these before
 building and refuses on: wrong count vs `LAB_AGENTS`, addresses outside the subnet,
 collisions with the gateway/shim/`LAB_HOST_IP`, non-contiguous IPs, or a start that
 isn't on an aligned boundary (it prints the nearest valid start). After the cluster
@@ -346,9 +348,16 @@ adds a **host shim** (`k3dshim0`, `LAB_NET_SHIM_IP`) so the host and node→host
 services (registry, Gitea) can reach the otherwise-isolated nodes. `task config`
 shows the resolved Gitea/registry address (the shim IP under ipvlan).
 
-**ipvlan (not macvlan)** so it needs **no promiscuous mode / MAC-spoofing** on the
-hypervisor. On Proxmox/KVM, still make sure the VM NIC's firewall **IP/MAC filter
-is off**, or the container IPs are dropped.
+<a id="ipvlan-vs-macvlan"></a>
+**ipvlan vs macvlan.** The default `ipvlan` shares the parent NIC's MAC, so it
+needs **no promiscuous mode / MAC-spoofing** on the hypervisor — every node
+presents the *same* MAC. `macvlan` (`LAB_NET_MODE=macvlan`) is assembled the same
+way but gives each node its **own MAC**, which some switches and load balancers
+prefer; in return the parent NIC must be allowed to receive those extra MACs —
+enable **promiscuous mode + forged transmits** on the vSphere portgroup (bare
+metal goes promiscuous automatically). If the MACs are filtered, the nodes come up
+but their NodePorts are unreachable. On Proxmox/KVM, either way make sure the VM
+NIC's firewall **IP/MAC filter is off**, or the container IPs are dropped.
 
 **The shim is not reboot-persistent.** Re-running `task up` recreates it, or make
 it permanent (example for the `172.16.20.0/24` lab; adjust to your values):
@@ -369,6 +378,9 @@ ExecStop=/sbin/ip link del k3dshim0
 [Install]
 WantedBy=multi-user.target
 ```
+
+> On `macvlan`, make the shim the matching driver: swap the first `ExecStart` for
+> `ExecStart=/sbin/ip link add k3dshim0 link eth0 type macvlan mode bridge`.
 
 **BIG-IP pool members go green with no route.** CIS now advertises the nodes'
 LAN IPs (`172.16.20.x:NodePort`), directly reachable from the BIG-IP self-IP on
