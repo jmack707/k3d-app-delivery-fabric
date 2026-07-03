@@ -1,0 +1,9 @@
+{
+  "id": "alice",
+  "email": "alice@lab.local",
+  "displayName": "Alice Anderson",
+  "firstName": "Alice",
+  "lastName": "Anderson",
+  "password": "LabPassw0rd!",
+  "groups": ["lldap_admin", "sysadmins"]
+}

@@ -23,6 +23,9 @@ reconciles it. You change YAML and push — you don't `kubectl apply` apps by ha
 - **Self-hosted Gitea** (optional) as Argo's source of truth — no GitHub
   dependency, fully air-gappable. (GitHub also works.)
 - A host-side **Docker registry** for fast, offline image pulls.
+- An optional host-side **LDAP directory** ([lldap](https://github.com/lldap/lldap))
+  pre-seeded with users and groups, serving LDAPS with a lab-CA cert — for
+  authentication testing (`task ldap:setup`).
 - One-switch **exposure profiles** (NodePort/ClusterIP × HTTP/HTTPS) and an
   optional **routing layer** that emits `Ingress` / F5 `VirtualServer` /
   Gateway API `HTTPRoute` manifests for an externally-managed controller.
@@ -238,7 +241,8 @@ zero network config. See
 ```
 apps/        per-app Helm charts (+ vendored crAPI chart)
 argocd/      root app-of-apps, lab-apps chart + profiles, exposure layer
-scripts/     bootstrap, lifecycle, registry/Gitea helpers, verification
+ldap/        lldap host-service seed data (users/groups) + issued LDAPS cert
+scripts/     bootstrap, lifecycle, registry/Gitea/LDAP helpers, verification
 docs/        architecture · operations · reference · troubleshooting
 Taskfile.yaml · lab.env.example · lab.secrets.example
 ```

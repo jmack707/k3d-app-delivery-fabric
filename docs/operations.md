@@ -367,6 +367,39 @@ The Gitea repo is created **public**, so Argo needs no credential to read it.
 Admin user is `GITEA_ADMIN_USER` (default `giteaadmin`); set
 `GITEA_ADMIN_PASSWORD` in `lab.secrets`. Web UI: `http://LAB_HOST_IP:3000`.
 
+### LDAP (lldap)
+
+An optional [lldap](https://github.com/lldap/lldap) directory server, pre-seeded
+with users and groups for authentication testing (bind against the apps, wire up
+Argo CD/Dex, exercise LDAP tooling). Runs as a host container like the registry
+and Gitea, and serves **LDAPS** with a cert issued from the lab root CA.
+
+```bash
+task ldap:setup         # start + issue LDAPS cert + seed users/groups (idempotent)
+task ldap:seed          # re-seed users/groups after editing ldap/bootstrap/*
+task ldap:status        # container state + endpoints
+task ldap:stop          # stop (keeps data volume)
+task ldap:rm            # remove container + volume (irreversible)
+```
+
+Host ports (see the `LDAP_*` block in `lab.env`): **389** LDAP, **636** LDAPS,
+**17170** web UI. The base DN defaults to `LAB_DOMAIN` as dc components
+(`lab.local` → `dc=lab,dc=local`); the admin bind is
+`uid=admin,ou=people,<base-dn>`. Set `LDAP_ADMIN_PASSWORD` / `LDAP_JWT_SECRET` /
+`LDAP_KEY_SEED` in `lab.secrets`.
+
+Seed data lives in `ldap/bootstrap/` — one JSON file per group
+(`group-configs/`) and per user (`user-configs/`). Defaults: groups `sysadmins`,
+`developers`, `auditors`, `users` (plus lldap's built-in `lldap_admin`) and users
+`alice` (admin), `bob`, `carol`, `dave`, `eve`, all with password `LabPassw0rd!`.
+Edit those files and run `task ldap:seed` to converge (seeding is idempotent and
+never deletes anything). Clients validating LDAPS should trust `root_ca.crt`
+(e.g. `LDAPTLS_CACERT=root_ca.crt ldapsearch -H ldaps://LAB_HOST_IP:636 ...`).
+
+> First seed needs internet: lldap's bundled `bootstrap.sh` installs `curl`/`jq`/
+> `jo` on first use. For a fully air-gapped seed, pre-bake those into a custom
+> `LDAP_IMAGE`.
+
 ---
 
 ## After a host reboot

@@ -1,0 +1,9 @@
+{
+  "id": "dave",
+  "email": "dave@lab.local",
+  "displayName": "Dave Davis",
+  "firstName": "Dave",
+  "lastName": "Davis",
+  "password": "LabPassw0rd!",
+  "groups": ["users"]
+}

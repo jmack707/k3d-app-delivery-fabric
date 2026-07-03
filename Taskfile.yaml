@@ -249,3 +249,39 @@ tasks:
     desc: "Print the Gitea web UI URL"
     cmds:
       - bash scripts/gitea-status.sh
+
+  # ── LDAP (lldap directory) ───────────────────────────────────────────────────
+  # Optional host container (like the registry/Gitea, independent of the cluster)
+  # providing an LDAP/LDAPS directory pre-seeded with users and groups for auth
+  # testing. LDAPS uses a cert issued from the lab root CA. Seed data lives in
+  # ldap/bootstrap/; connection settings in the LDAP_* block of lab.env/lab.secrets.
+
+  ldap:setup:
+    desc: "Start lldap, issue its LDAPS cert, and seed the pre-built users/groups"
+    cmds:
+      - bash scripts/ldap-setup.sh
+
+  ldap:seed:
+    desc: "Re-seed lldap users/groups from ldap/bootstrap/ (idempotent)"
+    cmds:
+      - bash scripts/ldap-seed.sh
+
+  ldap:status:
+    desc: "Show lldap container state and endpoints"
+    cmds:
+      - bash scripts/ldap-status.sh
+
+  ldap:stop:
+    desc: "Stop the lldap container (preserves data volume)"
+    cmds:
+      - bash scripts/ldap-stop.sh
+
+  ldap:rm:
+    desc: "Remove the lldap container AND its data volume (irreversible)"
+    cmds:
+      - bash scripts/ldap-rm.sh
+
+  ldap:ui:
+    desc: "Print the lldap web UI URL"
+    cmds:
+      - bash scripts/ldap-status.sh

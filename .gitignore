@@ -5,6 +5,7 @@ root_ca.crt
 *.key
 *.crt
 *.pem
+*.srl
 .task/
 
 # Python bytecode cache

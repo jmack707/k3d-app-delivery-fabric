@@ -38,6 +38,13 @@ exposed lives in Git (`argocd/lab-apps/`), not here.
 | `GITEA_REPO` | `k3d-app-delivery-fabric` | re-setup | Repo name created in Gitea. |
 | `GITEA_ADMIN_USER` | `giteaadmin` | re-setup | Gitea admin username. |
 | `GITEA_IMAGE` | `gitea/gitea:1.22` | restart Gitea | Gitea image (commented by default). |
+| `LDAP_NAME` | `k3d-app-delivery-fabric-ldap` | restart LDAP | lldap container name. |
+| `LDAP_LDAP_PORT` | `389` | restart LDAP | Host port → container LDAP (3890). |
+| `LDAP_LDAPS_PORT` | `636` | restart LDAP | Host port → container LDAPS (6360). |
+| `LDAP_WEB_PORT` | `17170` | restart LDAP | Host port → container web UI (17170). |
+| `LDAP_ADMIN_USER` | `admin` | restart LDAP | lldap admin username / bind user. |
+| `LDAP_BASE_DN` | _(blank → from `LAB_DOMAIN`)_ | restart LDAP | Directory base DN; blank = `LAB_DOMAIN` as dc components. |
+| `LDAP_IMAGE` | `lldap/lldap:stable` | restart LDAP | lldap image (commented by default). |
 
 **Repo-URL resolution** (when `ARGOCD_REPO_URL` is blank): explicit value →
 running Gitea with the lab repo → git `origin`. See
@@ -55,6 +62,9 @@ running Gitea with the lab repo → git `origin`. See
 | `ARGOCD_REPO_USERNAME` | Git username for a **private** `origin` repo (PAT auth ignores it; default `git`). |
 | `ARGOCD_REPO_PASSWORD` | Git token/password for a **private** `origin` repo (a GitHub PAT with read access). |
 | `GITEA_ADMIN_PASSWORD` | Gitea admin password (used to create the repo and push). |
+| `LDAP_ADMIN_PASSWORD` | lldap admin/bind password (also authenticates the seed step). |
+| `LDAP_JWT_SECRET` | Signs lldap web-session JWTs (any random string). |
+| `LDAP_KEY_SEED` | Seeds lldap's private-key derivation (any random string). |
 | `DOCKERHUB_USER` / `DOCKERHUB_PASS` | Docker Hub login for **node** image pulls — `create-cluster.sh` wires it into containerd auth so pulls beat the anonymous rate limit (use an access token as the password). Needs `task reset` to apply. |
 | `NGINX_JWT`, `BIGIP_*` | Placeholders for future modules. |
 
@@ -108,6 +118,14 @@ Run `task --list` for the live list. Grouped here by area.
 | `task gitea:status` / `gitea:ui` | Container/repo status; print UI URL. |
 | `task gitea:stop` / `gitea:rm` | Stop (keep data) / remove container + volume. |
 
+### LDAP (lldap directory)
+| Task | Description |
+|---|---|
+| `task ldap:setup` | Start lldap, issue its LDAPS cert, seed users/groups. |
+| `task ldap:seed` | Re-seed users/groups from `ldap/bootstrap/` (idempotent). |
+| `task ldap:status` / `ldap:ui` | Container status + endpoints; print UI URL. |
+| `task ldap:stop` / `ldap:rm` | Stop (keep data) / remove container + volume. |
+
 ### Registry
 | Task | Description |
 |---|---|
@@ -145,6 +163,10 @@ the **node LAN IPs** (`LAB_NET_NODE_IPS`); in `bridge` on `LAB_HOST_IP` (only
 then do `NODEPORT_RANGES` apply — the ports must be published at create). A
 ClusterIP app publishes **no** NodePort. Per-app port assignments are in
 `argocd/lab-apps/values.yaml`.
+
+**Host-service ports** (published by the host containers, not NodePorts — answer
+on `LAB_HOST_IP`): registry `5000`, Gitea `3000`, LDAP `389` (LDAP) / `636`
+(LDAPS) / `17170` (lldap web UI).
 
 ---
 
@@ -208,6 +230,7 @@ noted script and `task reset` (or re-run the relevant step).
 | Argo CD (argo-helm chart) | `7.7.5` (Argo CD v2.13.x) | `scripts/install-argocd.sh` (`ARGOCD_CHART_VERSION`) |
 | Helmfile | `0.162.0` | `scripts/install-prereqs.sh` |
 | Gitea | `gitea/gitea:1.22` | `GITEA_IMAGE` in `lab.env` |
+| lldap | `lldap/lldap:stable` | `LDAP_IMAGE` in `lab.env` |
 | Registry | `registry:2` | `scripts/registry-setup.sh` |
 
 Docker, kubectl, and Helm are installed at their **latest** by
@@ -234,13 +257,16 @@ k3d-app-delivery-fabric/
 │   ├── pre-deploy.sh         cert-manager + CA + ClusterIssuer
 │   ├── install-argocd.sh / argocd-bootstrap.sh / argocd-wait.sh / argocd-url.sh
 │   ├── health-check.sh / test-endpoints.sh   (read the live cluster)
-│   ├── registry-*.sh / gitea-*.sh            (host-side services)
+│   ├── registry-*.sh / gitea-*.sh / ldap-*.sh   (host-side services)
 │   └── crapi-chart-update.sh
 ├── apps/
 │   ├── crapi/                vendored chart + values.yaml + lab-chart.patch
 │   ├── juiceshop/chart/      per-app Helm chart
 │   ├── dvga/chart/
 │   └── vampi/chart/
+├── ldap/                     lldap host-service assets
+│   ├── bootstrap/            seed data: group-configs/ + user-configs/ (JSON)
+│   └── certs/                issued LDAPS cert (gitignored)
 └── argocd/
     ├── root-app.yaml         the app-of-apps entrypoint
     ├── lab-apps/             renders the AppProject + one Application per app
