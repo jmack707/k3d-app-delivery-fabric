@@ -22,17 +22,10 @@ K8S_API_SERVER_IP=$(kubectl get nodes \
   -l node-role.kubernetes.io/control-plane=true \
   -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
 
-# annotateK8sNode=true makes Cilium stamp each node's pod CIDR onto the k8s Node as
-# the `network.cilium.io/ipv4-pod-cidr` annotation. With ipam.mode=kubernetes the
-# CIDR comes from node.spec.podCIDR; the annotation is what an external F5 BIG-IP
-# CIS reads (cluster / static-routing mode) to route to pods. Off by default in
-# 1.15, so without this CIS logs "Cilium node podCIDR annotation not found".
-
 helm upgrade --install cilium cilium/cilium \
   --version "${CILIUM_VERSION}" \
   --namespace kube-system \
   --set ipam.mode=kubernetes \
-  --set annotateK8sNode=true \
   --set kubeProxyReplacement=true \
   --set k8sServiceHost="${K8S_API_SERVER_IP}" \
   --set k8sServicePort="6443" \
@@ -49,6 +42,23 @@ helm upgrade --install cilium cilium/cilium \
 
 info "Waiting for all nodes to be Ready..."
 kubectl wait --for=condition=Ready nodes --all --timeout=180s
+
+# Stamp each node's pod CIDR onto the k8s Node as the
+# `network.cilium.io/ipv4-pod-cidr` annotation. An external F5 BIG-IP CIS in
+# cluster / static-routing mode reads this to build routes to pods. With
+# ipam.mode=kubernetes Cilium does NOT write it (the CIDR is already authoritative
+# on node.spec.podCIDR — Cilium only annotates when it owns CIDR allocation), so we
+# copy it from spec.podCIDR ourselves. Idempotent; re-applied on every up/reset.
+info "Annotating nodes with pod CIDR for F5 CIS (network.cilium.io/ipv4-pod-cidr)..."
+for node in $(kubectl get nodes -o jsonpath='{.items[*].metadata.name}'); do
+  cidr="$(kubectl get node "${node}" -o jsonpath='{.spec.podCIDR}')"
+  if [ -n "${cidr}" ]; then
+    kubectl annotate node "${node}" "network.cilium.io/ipv4-pod-cidr=${cidr}" --overwrite >/dev/null
+  else
+    warn "node ${node} has no spec.podCIDR — skipping CIS pod-CIDR annotation"
+  fi
+done
+ok "Pod CIDR annotations applied"
 
 ok "Cilium ${CILIUM_VERSION} installed and nodes Ready"
 echo ""
