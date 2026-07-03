@@ -56,10 +56,9 @@ if [ -n "${port_holder}" ]; then
 fi
 
 info "Starting registry container..."
-# Port bindings depend on the network mode. Under ipvlan/macvlan the k3d nodes
-# reach the host via a shim IP that may not exist yet (it's created during
-# 'task up'), so bind all interfaces rather than a specific address that docker
-# can't yet assign.
+# Port bindings depend on the network mode. Under macvlan the k3d nodes reach the
+# host via a shim IP that may not exist yet (it's created during 'task up'), so
+# bind all interfaces rather than a specific address that docker can't yet assign.
 if lab_net_is_l2; then
   REG_PORTS=(-p "${REGISTRY_PORT}:5000")
 else

@@ -26,10 +26,10 @@ reconciles it. You change YAML and push — you don't `kubectl apply` apps by ha
 - One-switch **exposure profiles** (NodePort/ClusterIP × HTTP/HTTPS) and an
   optional **routing layer** that emits `Ingress` / F5 `VirtualServer` /
   Gateway API `HTTPRoute` manifests for an externally-managed controller.
-- Three **network modes**: `ipvlan` (default) and `macvlan` both put the nodes on
-  your LAN for an external load balancer (e.g. F5 BIG-IP) to reach at L2 — `ipvlan`
-  shares the host MAC, `macvlan` gives each node its own (needs vSwitch promiscuous
-  mode); `bridge` is a self-contained fallback.
+- Two **network modes**: `macvlan` (default) puts the nodes on your LAN for an
+  external load balancer (e.g. F5 BIG-IP) to reach at L2 — each node gets its own
+  MAC (needs vSwitch promiscuous mode + forged transmits); `bridge` is a
+  self-contained fallback.
 
 ### Capabilities at a glance
 
@@ -37,7 +37,7 @@ reconciles it. You change YAML and push — you don't `kubectl apply` apps by ha
 |---|---|---|
 | OS | Debian/Ubuntu · RHEL family (Rocky/AlmaLinux/RHEL/Fedora) | — (auto-detected) |
 | CNI | Cilium (default) · Calico | `CNI` |
-| Network mode | ipvlan (nodes on LAN, default) · macvlan (nodes on LAN, per-node MAC) · bridge | `LAB_NET_MODE` |
+| Network mode | macvlan (nodes on LAN, per-node MAC, default) · bridge (private Docker net) | `LAB_NET_MODE` |
 | GitOps source | self-hosted Gitea (default) · GitHub / any `origin` | `ARGOCD_REPO_URL` |
 | Exposure profile | mixed · nodeport-http/https · clusterip-http/https | `LAB_PROFILE` |
 | Routing layer | none · nginx · cis (F5) · gateway | `INGRESS_KIND` |
@@ -98,7 +98,7 @@ sudo bash scripts/install-prereqs.sh
 # 2. Configure
 cp lab.env.example lab.env
 cp lab.secrets.example lab.secrets        # optional credentials
-#    Set LAB_HOST_IP (your VM's IP). The default network mode is ipvlan, so also
+#    Set LAB_HOST_IP (your VM's IP). The default network mode is macvlan, so also
 #    set the LAB_NET_* LAN details (subnet/gateway/node IPs/shim) — or switch to
 #    LAB_NET_MODE=bridge for a self-contained cluster with no LAN config.
 
@@ -131,7 +131,7 @@ task cluster:only
 The address a NodePort answers on depends on `LAB_NET_MODE` (a ClusterIP app
 publishes no NodePort — reach it via port-forward):
 
-- **`ipvlan` (default)** — nodes are on your LAN, so NodePorts answer on the
+- **`macvlan` (default)** — nodes are on your LAN, so NodePorts answer on the
   **node IPs** (`LAB_NET_NODE_IPS`); any node works. `task argocd:ui`,
   `task health`, and `task test` print/probe the live node URLs for you.
 - **`bridge`** — NodePorts are published on `LAB_HOST_IP`.
@@ -144,7 +144,7 @@ publishes no NodePort — reach it via port-forward):
 | VAmPI | `http://<HOST>:30083` | `https://<HOST>:30446` |
 | **Argo CD UI** | `http://<HOST>:30090` | — (insecure HTTP, lab only) |
 
-`<HOST>` = a node IP from `LAB_NET_NODE_IPS` (ipvlan) or `LAB_HOST_IP` (bridge).
+`<HOST>` = a node IP from `LAB_NET_NODE_IPS` (macvlan) or `LAB_HOST_IP` (bridge).
 
 Argo CD login: `admin` / `task argocd:password`. Per-app ports live in
 `argocd/lab-apps/values.yaml` (not `lab.env`) and can change via GitOps as long
@@ -210,14 +210,15 @@ settings, the *resolved* GitOps source Argo CD will use (an empty
 *live* root Application it's actually reconciling — with a warning if the live
 source has drifted from `lab.env`.
 
-**Network mode.** By default (`LAB_NET_MODE=ipvlan`) the k3d nodes sit **directly
-on your LAN** at the addresses in `LAB_NET_NODE_IPS`, so an external load balancer
-(e.g. F5 BIG-IP) reaches their NodePorts at L2 with no host route — set
-`LAB_NET_SUBNET`/`GATEWAY`/`NODE_IPS`/`SHIM_IP` to match your LAN (a preflight
-validates them; `LAB_NET_PARENT` auto-detects the NIC). Don't need that, or
-don't have a free LAN IP block? Set
-`LAB_NET_MODE=bridge` for a self-contained cluster with zero network config. See
-[docs/troubleshooting.md](docs/troubleshooting.md#ipvlan-mode--nodes-on-the-lan-for-an-external-load-balancer).
+**Network mode.** By default (`LAB_NET_MODE=macvlan`) the k3d nodes sit **directly
+on your LAN** at the addresses in `LAB_NET_NODE_IPS`, each with its own MAC, so an
+external load balancer (e.g. F5 BIG-IP) reaches their NodePorts at L2 with no host
+route — set `LAB_NET_SUBNET`/`GATEWAY`/`NODE_IPS`/`SHIM_IP` to match your LAN (a
+preflight validates them; `LAB_NET_PARENT` auto-detects the NIC) and allow
+promiscuous mode + forged transmits on the vSwitch. Don't need that, or don't have
+a free LAN IP block? Set `LAB_NET_MODE=bridge` for a self-contained cluster with
+zero network config. See
+[docs/troubleshooting.md](docs/troubleshooting.md#macvlan-mode--nodes-on-the-lan-for-an-external-load-balancer).
 
 ---
 

@@ -8,7 +8,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"; lab_bootstrap
 PASS=0
 FAIL=0
 
-# LAB_HOST_IP on bridge; a live node LAN IP under ipvlan/macvlan (ports aren't host-published).
+# LAB_HOST_IP on bridge; a live node LAN IP under macvlan (ports aren't host-published).
 APP_HOST="$(app_access_host)"
 
 banner "Endpoint Smoke Tests" "Host: ${APP_HOST}"

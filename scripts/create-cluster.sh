@@ -43,11 +43,11 @@ if [ -z "${LAB_IFACE}" ]; then
 fi
 info "Host interface: ${LAB_IFACE}"
 
-# ── Network mode: L2 LAN (ipvlan default / macvlan) vs bridge ─────────────────
-# ipvlan and macvlan both put the nodes directly on the LAN and share all lab
-# logic (preflight, shim, kubeconfig rewrite, --no-lb); they differ only in the
-# Docker driver and host-shim link type, set where the network is created below.
-LAB_NET_MODE="${LAB_NET_MODE:-ipvlan}"
+# ── Network mode: macvlan (default, nodes on the LAN) vs bridge ───────────────
+# macvlan puts the nodes directly on the LAN (each with its own MAC, so the parent
+# NIC / vSwitch must allow promiscuous mode + forged transmits); bridge is the
+# self-contained fallback.
+LAB_NET_MODE="${LAB_NET_MODE:-macvlan}"
 NODEPORT_ARGS=()
 
 if [ "${LAB_NET_MODE}" = "bridge" ]; then
@@ -76,9 +76,8 @@ if [ "${LAB_NET_MODE}" = "bridge" ]; then
     exit 1
   fi
 elif lab_net_is_l2; then
-  # Guardrails (shared by ipvlan and macvlan): validate the LAN settings and
-  # derive the Docker IP-range that confines k3d's nodes to exactly the addresses
-  # listed in LAB_NET_NODE_IPS.
+  # Guardrails: validate the LAN settings and derive the Docker IP-range that
+  # confines k3d's nodes to exactly the addresses listed in LAB_NET_NODE_IPS.
   : "${LAB_NET_SUBNET:?set LAB_NET_SUBNET in lab.env for ${LAB_NET_MODE} mode (or LAB_NET_MODE=bridge)}"
   : "${LAB_NET_GATEWAY:?set LAB_NET_GATEWAY in lab.env for ${LAB_NET_MODE} mode}"
   : "${LAB_NET_SHIM_IP:?set LAB_NET_SHIM_IP in lab.env for ${LAB_NET_MODE} mode}"
@@ -94,8 +93,13 @@ elif lab_net_is_l2; then
     exit 1
   fi
   info "Network mode: ${LAB_NET_MODE} — nodes ${LAB_NET_NODE_IPS// /, } (Docker range ${LAB_NET_IPRANGE})"
+elif [ "${LAB_NET_MODE}" = "ipvlan" ]; then
+  err "LAB_NET_MODE=ipvlan has been removed. Use 'macvlan' (nodes on the LAN, now"
+  err "the default) or 'bridge'. macvlan needs promiscuous mode + forged transmits"
+  err "on the vSwitch — see docs/troubleshooting.md."
+  exit 1
 else
-  err "Invalid LAB_NET_MODE '${LAB_NET_MODE}'. Valid: ipvlan | macvlan | bridge"
+  err "Invalid LAB_NET_MODE '${LAB_NET_MODE}'. Valid: macvlan | bridge"
   exit 1
 fi
 
@@ -110,7 +114,7 @@ fi
 REGISTRY_CONFIG_FILE=$(mktemp /tmp/k3d-registry-XXXXXX.yaml)
 trap "rm -f ${REGISTRY_CONFIG_FILE}" EXIT
 
-# How nodes reach the host registry: host.k3d.internal on bridge, shim IP on ipvlan.
+# How nodes reach the host registry: host.k3d.internal on bridge, shim IP on macvlan.
 HOST_INTERNAL="$(cluster_host_addr)"
 cat > "${REGISTRY_CONFIG_FILE}" <<REGEOF
 mirrors:
@@ -136,28 +140,21 @@ DHEOF
   ok "Docker Hub auth configured for node image pulls (DOCKERHUB_* from lab.secrets)"
 fi
 
-# ── L2 LAN network + host shim (ipvlan / macvlan modes only) ──────────────────
+# ── LAN network + host shim (macvlan mode only) ───────────────────────────────
 LAB_NET_NAME="${CLUSTER_NAME}-lan"
 SHIM_IF="k3dshim0"
 if lab_net_is_l2; then
   PARENT="${LAB_NET_PARENT:-${LAB_IFACE}}"
 
-  # The only place the two L2 modes diverge: the Docker network driver and the
-  # host-shim link type. macvlan gives each node its own MAC on the LAN (so the
-  # parent NIC / vSwitch must allow promiscuous mode + forged transmits); ipvlan
-  # shares the parent's MAC and needs neither.
-  if [ "${LAB_NET_MODE}" = "macvlan" ]; then
-    NET_DRIVER="macvlan"; NET_DRIVER_OPT="macvlan_mode=bridge"
-    SHIM_LINK_ARGS=(type macvlan mode bridge)
-  else
-    NET_DRIVER="ipvlan";  NET_DRIVER_OPT="ipvlan_mode=l2"
-    SHIM_LINK_ARGS=(type ipvlan mode l2)
-  fi
+  # macvlan gives each node its own MAC on the LAN, so the parent NIC / vSwitch
+  # must allow promiscuous mode + forged transmits.
+  NET_DRIVER="macvlan"; NET_DRIVER_OPT="macvlan_mode=bridge"
+  SHIM_LINK_ARGS=(type macvlan mode bridge)
 
-  # The LAN network and shim both survive 'task down'/'reset', so on an
-  # ipvlan<->macvlan switch a stale one from the previous mode would otherwise be
-  # reused and the switch would silently not take effect. If one exists with the
-  # wrong driver, remove it so it gets recreated with the requested driver below.
+  # The LAN network and shim both survive 'task down'/'reset'. If one exists with a
+  # different driver — e.g. a leftover ipvlan network from before ipvlan was
+  # removed — reusing it would silently not match, so remove it and recreate it as
+  # macvlan below.
   if docker network inspect "${LAB_NET_NAME}" >/dev/null 2>&1; then
     EXISTING_DRIVER="$(docker network inspect -f '{{.Driver}}' "${LAB_NET_NAME}" 2>/dev/null || true)"
     if [ "${EXISTING_DRIVER}" != "${NET_DRIVER}" ]; then
@@ -179,10 +176,10 @@ if lab_net_is_l2; then
     ok "${NET_DRIVER} network '${LAB_NET_NAME}' already exists"
   fi
 
-  # Host shim so the parent host can talk to its own L2 children (kubectl, the
-  # registry mirror, Gitea). ipvlan and macvlan both isolate the parent NIC from
-  # its own containers; the shim (created with the same driver as the network)
-  # restores that path. NOT persistent across reboots — see
+  # Host shim so the parent host can talk to its own macvlan children (kubectl, the
+  # registry mirror, Gitea). macvlan isolates the parent NIC from its own
+  # containers; the shim (same macvlan driver as the network) restores that path.
+  # NOT persistent across reboots — see
   # docs/troubleshooting.md to make it survive a reboot.
   # Like the network, an existing shim of the wrong driver (a mode switch) is
   # removed so it gets recreated to match — 'ip -d link' reports "<driver> mode …".
@@ -219,8 +216,8 @@ K3D_COMMON=(
 
 if lab_net_is_l2; then
   # Nodes join the LAN network; no k3d LB and no host port-publish (unsupported on
-  # ipvlan/macvlan). Each node's only IP is its LAN IP, so k3s advertises that as
-  # the node InternalIP — exactly what an external CIS/BIG-IP needs.
+  # macvlan). Each node's only IP is its LAN IP, so k3s advertises that as the node
+  # InternalIP — exactly what an external CIS/BIG-IP needs.
   k3d cluster create "${CLUSTER_NAME}" \
     "${K3D_COMMON[@]}" \
     --network "${LAB_NET_NAME}" \
@@ -232,9 +229,9 @@ else
 fi
 
 # ── L2: point kubeconfig at the server's LAN IP (reachable via the shim) ───────
-# On ipvlan/macvlan, Docker can't publish the API port to the host, so fix the
-# kubeconfig server to the server node's LAN IP. k3s cert SANs include the node IP
-# so TLS still validates, and the shim route makes it reachable.
+# On macvlan, Docker can't publish the API port to the host, so fix the kubeconfig
+# server to the server node's LAN IP. k3s cert SANs include the node IP so TLS
+# still validates, and the shim route makes it reachable.
 if lab_net_is_l2; then
   SERVER_IP="$(docker inspect -f \
     "{{(index .NetworkSettings.Networks \"${LAB_NET_NAME}\").IPAddress}}" \
@@ -270,8 +267,8 @@ kubectl get nodes
 
 # ── iptables DOCKER-USER rule (bridge only) ───────────────────────────────────
 # Lets traffic entering on the LAN interface be forwarded to bridge-network
-# containers, so an external device can route to the node IPs. Not needed in the
-# L2 modes (ipvlan/macvlan), where the nodes already sit on the LAN.
+# containers, so an external device can route to the node IPs. Not needed in
+# macvlan mode, where the nodes already sit on the LAN.
 if [ "${LAB_NET_MODE}" = "bridge" ]; then
   info "Adding iptables DOCKER-USER FORWARD rule for ${LAB_IFACE}..."
   if ! sudo iptables -C DOCKER-USER -i "${LAB_IFACE}" -j ACCEPT 2>/dev/null; then
